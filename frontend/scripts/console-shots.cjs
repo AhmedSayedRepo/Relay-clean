@@ -63,7 +63,6 @@ function api(url, method) {
   await open("login-ar-dark", { locale: "ar", theme: "dark" });
   await open("login-mobile-en", { width: 390, height: 844 });
   await open("recover-choose-en", { steps: async (p) => { await p.click("button.forgot"); } });
-  await open("recover-code-done-ar", { locale: "ar", width: 390, height: 844, steps: async (p) => { await p.click("button.forgot"); await p.click(".choice >> nth=0"); await p.fill("input[name=code]", "K7QF-2MXH-9RTD"); await p.click("form button[type=submit]"); await p.waitForTimeout(300); } });
   await open("reset-link-en-dark", { theme: "dark", hash: "#/reset-password?token=abcdefghijklmnopqrstuvwxyz012345" });
   await open("dashboard-en-light", { steps: go("#/") });
   await open("dashboard-ar-dark-mobile", { locale: "ar", theme: "dark", width: 390, height: 844, steps: go("#/") });
