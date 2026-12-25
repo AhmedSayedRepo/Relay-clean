@@ -6,14 +6,14 @@ import { useI18n } from "../i18n";
 type Link = { linked: boolean; device_id: string | null; last_ok_at: string | null; problem: "key" | "plan" | "device" | "network" | null; devices: { id: string; name: string }[] };
 
 /** The link with Mashaweer (the delivery app): couriers photograph customers' transfers, and a bank SMS confirms the order there. */
-export function MashaweerCard({ token, fees = false }: { token: string; fees?: boolean }) {
+export function MashaweerCard({ token, fees = false, linkedOnly = false }: { token: string; fees?: boolean; linkedOnly?: boolean }) {
   const { locale, messages: m } = useI18n(); const c = m.mashaweer;
   // The second link is to Mashaweer's admin: the fees couriers and shops pay by transfer.
   const path = fees ? "/settings/mashaweer-fees" : "/settings/mashaweer";
   const { data, reload } = useApi<Link>(path, token);
   const [code, setCode] = useState(""); const [phone, setPhone] = useState(""); const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
-  if (!data || !Array.isArray(data.devices)) return null;
+  if (!data || !Array.isArray(data.devices) || (linkedOnly && !data.linked)) return null;
   const phones = data.devices; const chosen = phone || phones.find((item) => item.id === data.device_id)?.id || phones[0]?.id || "";
   async function send(method: "PUT" | "DELETE", body: object | undefined, done: string) {
     setBusy(true); setNotice(null);

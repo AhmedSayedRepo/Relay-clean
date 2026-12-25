@@ -14,6 +14,7 @@ from pydantic import (
     TypeAdapter,
     field_validator,
 )
+from sqlalchemy import select
 
 from relay.application.account_recovery_ports import OutgoingEmail
 from relay.application.errors import Conflict, Forbidden
@@ -32,7 +33,14 @@ from relay.infrastructure.mailer import SmtpMailer
 from relay.infrastructure.models import UserRow
 from relay.infrastructure.platform import is_platform_owner
 from relay.infrastructure.repositories import SqlUnitOfWork
-from relay.infrastructure.tenancy import TenantRow, current_tenant
+from relay.infrastructure.tenancy import (
+    TenantRow,
+    bind_company,
+    current_tenant,
+    set_request_branch,
+    set_request_tenant,
+    tenants_of,
+)
 from relay.presentation.dependencies import (
     AuthenticatedUser,
     current_user,
@@ -397,6 +405,14 @@ class MashaweerPairRequest(InputModel):
     public_key: str = Field(pattern=r"^[A-Za-z0-9._-]{1,500}$")
     ticket: SecretStr = Field(max_length=64)
     device_id: UUID | None = None
+    # The company to link, when not the one the request works for.
+    company_id: UUID | None = None
+
+
+class MashaweerCompany(BaseModel):
+    id: UUID
+    name: str
+    name_ar: str | None
 
 
 class MashaweerPairing(BaseModel):
@@ -404,7 +420,7 @@ class MashaweerPairing(BaseModel):
     admin: bool
     shop_name: str | None
     # The company this would link, so the page can always name it. The page
-    # asks for another one with X-Relay-Tenant.
+    # asks for another one with ``company_id``.
     company_id: UUID
     company_name: str
     company_name_ar: str | None
@@ -414,12 +430,37 @@ class MashaweerPairing(BaseModel):
     linked: bool
     device_id: UUID | None
     devices: list[MashaweerPhone]
+    # The companies this person may link.
+    companies: list[MashaweerCompany]
+
+
+async def _choose_company(
+    wanted: UUID | None, uow: Uow, user: AuthenticatedUser
+) -> list[MashaweerCompany]:
+    """Work for the company the page names. An admin links their own companies;
+    the platform owner any company, a member of it or not. Returns the ones this
+    person may link. Only an admin gets this far (both routes change things)."""
+    query = select(TenantRow).where(TenantRow.status == "ACTIVE")
+    if not is_platform_owner(await uow.session.get(UserRow, user.id)):
+        query = query.where(TenantRow.id.in_(await tenants_of(uow.session, user.id)))
+    rows = await uow.session.scalars(query.order_by(TenantRow.created_at))
+    companies = [
+        MashaweerCompany(id=row.id, name=row.name, name_ar=row.name_ar) for row in rows
+    ]
+    if wanted is not None and wanted != current_tenant(uow.session):
+        if wanted not in {company.id for company in companies}:
+            raise Forbidden("You do not belong to that company.")
+        set_request_tenant(wanted)
+        set_request_branch(None)
+        await bind_company(uow.session, wanted)
+    return companies
 
 
 async def _asked(
-    body: MashaweerPairRequest, request: Request, uow: Uow, user: AuthenticatedUser
+    body: MashaweerPairRequest, request: Request
 ) -> tuple[str, mashaweer.Pairing]:
-    """(address, whose ticket) of a link request this person may answer."""
+    """(address, whose ticket) of a link request. The ticket is the proof on
+    Mashaweer's side: only its admin, or the shop itself, can make one."""
     settings = cast(Settings, request.app.state.settings)
     url = body.url.rstrip("/")
     if url not in settings.mashaweer_urls:
@@ -435,13 +476,14 @@ async def _asked(
         raise HTTPException(410, "The link request expired.") from None
     except (OSError, ValueError, KeyError, mashaweer.NotThere):
         raise HTTPException(504, "Could not reach Mashaweer. Try again.") from None
-    if asked.admin and not is_platform_owner(await uow.session.get(UserRow, user.id)):
-        raise Forbidden("Only the platform owner links Mashaweer's admin.")
     return url, asked
 
 
 async def _pairing(
-    request: Request, uow: Uow, asked: mashaweer.Pairing
+    request: Request,
+    uow: Uow,
+    asked: mashaweer.Pairing,
+    companies: list[MashaweerCompany],
 ) -> MashaweerPairing:
     now = await _mashaweer(request, uow, asked.admin)
     company_id = current_tenant(uow.session)
@@ -460,6 +502,7 @@ async def _pairing(
         linked=now.linked,
         device_id=now.device_id,
         devices=now.devices,
+        companies=companies,
     )
 
 
@@ -470,8 +513,9 @@ async def mashaweer_pair_info(
     uow: Uow,
     user: AuthenticatedUser,
 ) -> MashaweerPairing:
-    _, asked = await _asked(body, request, uow, user)
-    return await _pairing(request, uow, asked)
+    companies = await _choose_company(body.company_id, uow, user)
+    _, asked = await _asked(body, request)
+    return await _pairing(request, uow, asked, companies)
 
 
 @router.post("/mashaweer-pair", response_model=MashaweerPairing)
@@ -481,7 +525,8 @@ async def mashaweer_pair(
     uow: Uow,
     user: AuthenticatedUser,
 ) -> MashaweerPairing:
-    url, asked = await _asked(body, request, uow, user)
+    companies = await _choose_company(body.company_id, uow, user)
+    url, asked = await _asked(body, request)
     # The phone first: the ticket is used up only when the link can be saved.
     phones = [device_id for device_id, _ in await mashaweer.receipt_phones(uow.session)]
     device_id = body.device_id or (phones[0] if phones else None)
@@ -507,7 +552,7 @@ async def mashaweer_pair(
     settings = cast(Settings, request.app.state.settings)
     await mashaweer.save_link(uow.session, settings, link, user.id, asked.admin)
     await uow.commit()
-    return await _pairing(request, uow, asked)
+    return await _pairing(request, uow, asked, companies)
 
 
 @router.get("/mashaweer", response_model=MashaweerLink)

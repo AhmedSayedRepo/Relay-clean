@@ -58,6 +58,17 @@ describe("the Mashaweer link", () => {
     expect(vi.mocked(fetch).mock.calls.every(([address]) => String(address).endsWith("/settings/mashaweer-fees"))).toBe(true);
   });
 
+  it("shows the fees card to a company's admin only once it is linked there", async () => {
+    serve({});
+    const { container } = render(<ThemeProvider><I18nProvider><MashaweerCard token="t" fees linkedOnly /></I18nProvider></ThemeProvider>);
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(container.querySelector("form")).toBeNull();
+    cleanup();
+    serve({ linked: true, device_id: "a" });
+    render(<ThemeProvider><I18nProvider><MashaweerCard token="t" fees linkedOnly /></I18nProvider></ThemeProvider>);
+    expect(await screen.findByRole("heading", { name: "Mashaweer fees" })).toBeInTheDocument();
+  });
+
   it("says what is wrong", async () => {
     serve({ linked: true, device_id: "a", problem: "key" }, 409);
     mount();

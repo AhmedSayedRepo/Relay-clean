@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from relay.application.processing import ProcessingService
 from relay.application.receipts import InstaPayReceiptParser
@@ -29,7 +29,12 @@ from relay.infrastructure.mashaweer import (
 from relay.infrastructure.models import UserRow
 from relay.infrastructure.platform import join, new_company
 from relay.infrastructure.repositories import SqlUnitOfWork
-from relay.infrastructure.tenancy import DEFAULT_TENANT_ID, for_each_company
+from relay.infrastructure.tenancy import (
+    DEFAULT_TENANT_ID,
+    MembershipRow,
+    bind_company,
+    for_each_company,
+)
 from tests.conftest import ADMIN_EMAIL
 from tests.test_auto_confirm import FakeReader, _now, _text
 from tests.test_binary_objects import provision as provision_photos
@@ -521,6 +526,7 @@ async def test_a_ticket_links_the_shop_once(
         "linked": False,
         "device_id": None,
         "devices": [],
+        "companies": seen.json()["companies"],
     }
     # No bank phone yet: refused, and the ticket is not used up.
     early = await client.post(PAIR_URL, headers=auth_headers, json=_ask())
@@ -551,13 +557,38 @@ async def test_a_link_from_somewhere_else_is_not_followed(
     assert pairing.spent == []
 
 
-async def test_only_the_platform_owner_links_the_fees(
-    client, auth_headers, app, shop, pairing
+async def test_a_companys_admin_links_the_fees(
+    client, auth_headers, app, shop, pairing, assert_error
 ):
     pairing.admin, pairing.name, pairing.key = True, None, FEES_KEY
     await _phones(client, auth_headers)
-    denied = await client.post(PAIR_URL, headers=auth_headers, json=_ask())
-    assert denied.status_code == 403 and pairing.spent == []
+    assert not allowed(Role.REVIEWER, "POST", PAIR_URL, None)
+    assert_error(await client.post(PAIR_URL, json=_ask()), 401)
+
+    done = await client.post(PAIR_URL, headers=auth_headers, json=_ask())
+    assert done.status_code == 200, done.text
+    assert [item["id"] for item in done.json()["companies"]] == [str(DEFAULT_TENANT_ID)]
+    async with app.state.database.session() as session:
+        link = await mashaweer.load_link(session, app.state.settings, True)
+        assert link is not None and link.secret == FEES_KEY
+        assert await mashaweer.load_link(session, app.state.settings) is None
+
+
+async def test_only_the_platform_owner_links_a_company_they_are_not_in(
+    client, auth_headers, app, shop, pairing
+):
+    pairing.admin, pairing.name, pairing.key = True, None, FEES_KEY
+    info = f"{PAIR_URL}/info"
+    async with app.state.database.session() as session:
+        other = await new_company(session, "Delivery fees", None)
+        await session.commit()
+        chosen = str(other.id)
+    wanted = _ask() | {"company_id": chosen}
+
+    for url in (info, PAIR_URL):
+        refused = await client.post(url, headers=auth_headers, json=wanted)
+        assert refused.status_code == 403
+    assert pairing.spent == []
 
     async with app.state.database.session() as session:
         await session.execute(
@@ -566,12 +597,31 @@ async def test_only_the_platform_owner_links_the_fees(
             .values(platform_admin=True)
         )
         await session.commit()
-    done = await client.post(PAIR_URL, headers=auth_headers, json=_ask())
-    assert done.status_code == 200, done.text
+    seen = await client.post(info, headers=auth_headers, json=wanted)
+    assert seen.status_code == 200, seen.text
+    assert seen.json()["company_id"] == chosen
+    assert chosen in [item["id"] for item in seen.json()["companies"]]
+    # A bank phone of that company's own, added while a member of it.
     async with app.state.database.session() as session:
+        user = await session.scalar(select(UserRow).where(UserRow.email == ADMIN_EMAIL))
+        await join(session, user.id, UUID(chosen))
+        await session.commit()
+    theirs = auth_headers | {"X-Relay-Tenant": chosen}
+    receipts, _, _ = await _phones(client, theirs)
+    async with app.state.database.session() as session:
+        await session.execute(
+            delete(MembershipRow).where(MembershipRow.tenant_id == UUID(chosen))
+        )
+        await session.commit()
+
+    done = await client.post(PAIR_URL, headers=auth_headers, json=wanted)
+    assert done.status_code == 200, done.text
+    assert done.json()["device_id"] == receipts["id"]
+    async with app.state.database.session() as session:
+        assert await mashaweer.load_link(session, app.state.settings, True) is None
+        await bind_company(session, UUID(chosen))
         link = await mashaweer.load_link(session, app.state.settings, True)
         assert link is not None and link.secret == FEES_KEY
-        assert await mashaweer.load_link(session, app.state.settings) is None
 
 
 async def test_the_link_goes_to_the_company_the_page_names(
@@ -586,11 +636,12 @@ async def test_the_link_goes_to_the_company_the_page_names(
         await session.commit()
         chosen = str(company.id)
     seen = await client.post(
-        info, headers=auth_headers | {"X-Relay-Tenant": chosen}, json=_ask()
+        info, headers=auth_headers, json=_ask() | {"company_id": chosen}
     )
     assert seen.status_code == 200, seen.text
     assert seen.json()["company_id"] == chosen
     assert seen.json()["company_name"] == "Delivery fees"
+    assert len(seen.json()["companies"]) == 2
 
 
 def test_a_used_ticket_is_told_apart(monkeypatch):

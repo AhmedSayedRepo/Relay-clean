@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "./api";
-import { companyName } from "./company";
+import { companyName, type Company } from "./company";
 import { formatMessage, useI18n } from "./i18n";
-import { useRole } from "./role";
 
 type Pairing = {
   admin: boolean; shop_name: string | null; company_id: string; company_name: string; company_name_ar: string | null; has_shop: boolean;
   linked: boolean; device_id: string | null; devices: { id: string; name: string }[];
+  /** The companies this person may link: their own, or every one for the platform owner. */
+  companies: Company[];
 };
 
 /**
@@ -21,17 +22,17 @@ export function LinkMashaweerPage({ token }: { token: string }) {
   return <LinkRequest key={query.toString()} token={token} query={query} />;
 }
 
-/** For one company, whichever the rest of the portal shows; its phones are of all branches. */
-const inCompany = (company: string) => ({ ...(company ? { "X-Relay-Tenant": company } : {}), "X-Relay-Branch": "" });
+/** The phones of all branches, whichever the rest of the portal shows. */
+const headers = { "X-Relay-Branch": "" };
 
 function LinkRequest({ token, query }: { token: string; query: URLSearchParams }) {
-  const { locale, messages: m } = useI18n(); const c = m.linkMashaweer; const access = useRole(); const go = useNavigate();
+  const { locale, messages: m } = useI18n(); const c = m.linkMashaweer; const go = useNavigate();
   const url = query.get("u") ?? ""; const publicKey = query.get("k") ?? ""; const ticket = query.get("t") ?? "";
   const [pairing, setPairing] = useState<Pairing | null>(null); const [phone, setPhone] = useState("");
   // The company chosen on this page; none yet: the one the portal is on.
   const [picked, setPicked] = useState("");
   const [busy, setBusy] = useState(false); const [done, setDone] = useState(false); const [error, setError] = useState("");
-  const companies = access.companies ?? [];
+  const companies = pairing?.companies ?? [];
   const company = pairing ? companyName({ id: pairing.company_id, name: pairing.company_name, name_ar: pairing.company_name_ar }, locale) : "";
   // The fees are not left to whichever company the portal happens to be on.
   const mustPick = Boolean(pairing?.admin) && companies.length > 1 && !picked;
@@ -46,7 +47,7 @@ function LinkRequest({ token, query }: { token: string; query: URLSearchParams }
 
   useEffect(() => {
     let live = true;
-    api<Pairing>("/settings/mashaweer-pair/info", token, { method: "POST", headers: inCompany(picked), body: JSON.stringify({ url, public_key: publicKey, ticket }) })
+    api<Pairing>("/settings/mashaweer-pair/info", token, { method: "POST", headers, body: JSON.stringify({ url, public_key: publicKey, ticket, ...(picked ? { company_id: picked } : {}) }) })
       .then((value) => { if (live) { setPairing(value); setError(""); } })
       .catch((failure) => { if (live) setError(why(failure)); });
     return () => { live = false; };
@@ -61,7 +62,7 @@ function LinkRequest({ token, query }: { token: string; query: URLSearchParams }
     setBusy(true); setError("");
     try {
       // The company that is named on the page, and no other.
-      await api<Pairing>("/settings/mashaweer-pair", token, { method: "POST", headers: inCompany(pairing.company_id), body: JSON.stringify({ url, public_key: publicKey, ticket, device_id: chosen }) });
+      await api<Pairing>("/settings/mashaweer-pair", token, { method: "POST", headers, body: JSON.stringify({ url, public_key: publicKey, ticket, device_id: chosen, company_id: pairing.company_id }) });
       setDone(true);
     } catch (failure) {
       setError(why(failure));

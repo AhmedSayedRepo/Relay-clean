@@ -87,7 +87,8 @@ export function EmailSettingsPage({ token }: { token: string }) {
     <BranchesCard token={token} /></div>
     <div className="settings-side"><SubscriptionCard token={token} /><ColorsCard token={token} /><BankAccountsCard token={token} /><RecipientCard token={token} />
     <ShiftCloseCard token={token} /><MashaweerCard token={token} />
-    {role.platform && <MashaweerCard token={token} fees />}</div></div>
+    {/* Most companies have no fees link: only the one that holds it sees it. */}
+    <MashaweerCard token={token} fees linkedOnly={!role.platform} /></div></div>
   </section>;
 }
 
