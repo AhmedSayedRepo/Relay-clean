@@ -417,3 +417,39 @@ async def test_another_phones_sms_does_not_hide_a_caught_up_one(
         json={"events": [caught_up]},
     )
     assert other.json()["results"][0]["status"] == "accepted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caught_up_first", [True, False])
+async def test_one_sms_caught_live_and_from_the_inbox_is_stored_once(
+    client: AsyncClient, auth_headers: dict[str, str], caught_up_first: bool
+) -> None:
+    """The inbox catch-up can send an SMS before the live receiver does."""
+    from uuid import NAMESPACE_URL, uuid3
+
+    _, bundle = await provision(client, auth_headers, f"phone-{uuid4()}")
+    live = event(bundle["installation_id"])
+    caught_up = event(
+        bundle["installation_id"], event_id=str(uuid3(NAMESPACE_URL, "sms-once"))
+    )
+    caught_up["occurred_at"] = live["occurred_at"]
+    order = [caught_up, live] if caught_up_first else [live, caught_up]
+    statuses = []
+    for item in order:
+        sent = await client.post(
+            "/api/v1/device/events/batch",
+            headers=headers(bundle),
+            json={"events": [item]},
+        )
+        statuses.append(sent.json()["results"][0]["status"])
+    assert statuses == ["accepted", "duplicate"]
+    # Two live SMS with the same text are two payments: both stay.
+    second = event(bundle["installation_id"], body="A generic notice twice")
+    third = event(bundle["installation_id"], body="A generic notice twice")
+    third["occurred_at"] = second["occurred_at"]
+    both = await client.post(
+        "/api/v1/device/events/batch",
+        headers=headers(bundle),
+        json={"events": [second, third]},
+    )
+    assert [r["status"] for r in both.json()["results"]] == ["accepted", "accepted"]

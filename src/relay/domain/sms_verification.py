@@ -114,7 +114,7 @@ _AMOUNTS = (
 )
 _BALANCE = re.compile(r"(?:balance|bal\.?|رصيد|الرصيد)[^\d]{0,24}$", re.I)
 _IN_WORDS = re.compile(
-    r"received|credited|deposit|added|incoming|inward|"
+    r"received|credited|deposit(?!\s+certificate)|added|incoming|inward|"
     r"استلام|استلمت|إيداع|ايداع|إضافة|اضافة|وارد",
     re.I,
 )
@@ -123,6 +123,43 @@ _OUT_WORDS = re.compile(
 )
 # Not InstaPay transfers: never let a card purchase or cash withdrawal match.
 _EXCLUDED = re.compile(r"purchase|withdraw|\bATM\b|\bPOS\b|شراء|سحب|نقاط البيع", re.I)
+# Money that has not arrived: a request, a rejected transfer, or an amount to be
+# added later, e.g. "تم استلام الطلب لرد مبلغ ... و سيتم اضافته ... بمجرد ...".
+_NOT_ARRIVED = re.compile(
+    r"refund\s+request|\brequest\w*\b.{0,40}\brefund|\brefund\b.{0,40}\brequested|"
+    r"received\s+(?:a|your|the)\s+(?:\w+\s+)?request|"
+    r"will\s+be\s+(?:credited|added|deposited|refunded|posted)|"
+    r"\b(?:is|are|still)\s+pending|"
+    r"\b(?:was|is|has|been)\s+(?:rejected|declined|failed|unsuccessful|cancell?ed)|"
+    r"\btransfer\b.{0,40}\bfailed|"
+    r"استلام\s+(?:ال)?طلب|طلب(?:ك|كم)?\s+ل?(?:رد|استرداد|استرجاع)\b|"
+    r"(?:سيتم|سوف\s+يتم)\s+(?:إضاف|اضاف|إيداع|ايداع|رد\b)|"
+    r"(?:سيضاف|سيودع|ستضاف)\b|قيد\s+(?:التنفيذ|المراجعة)|تم\s+رفض|"
+    r"فشل(?:ت)?\s+(?:ال)?(?:تحويل|عملية|إضافة|اضافة|إيداع|ايداع)",
+    re.I | re.S,
+)
+# Money the account sent, paid or was charged, in words that say whose it was.
+_SENT = re.compile(
+    r"\b(?:debited|deducted|withdrawn|outward|outgoing)\b|\bwas\s+charged|"
+    r"from\s+your\s+(?:\w+\s+)?(?:account|card)|"
+    r"\byou(?:\s+have|'ve)?\s+(?:sent|paid|transferred|withdrew)|"
+    r"\byour\s+(?:transfer|payment)\b|received\s+your\s+(?:\w+\s+)?payment|"
+    r"received\s+by\s+(?!you)|\bbill\s+payment|beneficiary\s+(?:was|has\s+been)\s+added|"
+    r"(?<!بعد )خصم|صادر|من\s+(?:حساب|بطاقت)(?:ك|كم)\b|"
+    r"قمت\s+ب|تم\s+(?:إرسال|ارسال|سحب|سداد|دفع)|"
+    r"استلام\s+(?:دفعتك|سدادك|المستفيد)|(?:إضافة|اضافة)\s+(?:رسوم|مصاريف|مستفيد)|"
+    r"تم\s+تحويل.{0,40}(?:إلى|الى)\s+(?!(?:رقم\s+)?حساب)",
+    re.I,
+)
+# Words that say the money came to this account.
+_TO_ACCOUNT = re.compile(
+    r"to\s+your\s+(?:\w+\s+)?account|\baccount\b[^.]{0,40}\bcredited\s+(?:with|by)|"
+    r"you(?:\s+have|'ve)?\s+received\s+(?:EGP|LE|\d)|^\W*received\s+(?:EGP|LE|\d)|"
+    r"(?:تم|لقد)\s+(?:إضافة|اضافة|إيداع|ايداع|استلام)\s+(?:مبلغ|تحويل|\d)|"
+    r"\binward\b|\bincoming\b|"
+    r"(?:إلى|الى|في|فى)\s+حساب(?:ك|كم)\b|لحساب(?:ك|كم)\b|وارد",
+    re.I,
+)
 _INSTAPAY = re.compile(
     r"\bIPN\b|insta\s?pay|انستا\s?باي|إنستا\s?باي|انستاباى|تحويل لحظي|الدفع اللحظي",
     re.I,
@@ -202,6 +239,8 @@ def _parse_generic(text: str) -> ParsedSms | None:
         return None  # neither or both: unclear direction
     if money_out and not _INSTAPAY.search(text):
         return None  # a debit must say it is an InstaPay/IPN transfer
+    if money_in and _SENT.search(text) and not _TO_ACCOUNT.search(text):
+        return None  # "your transfer was received by ..." is money out
     found = _amounts(text)
     if len(found) != 1:
         return None
@@ -262,7 +301,10 @@ def parse_bank_sms(body: str, sender: str | None = None) -> ParsedSms | None:
     if not body or len(body) > 1000:
         return None
     text = body.translate(_DIGITS)
-    parsed = _parse_ipn(text) or _parse_generic(text)
+    parsed = _parse_ipn(text)
+    if parsed is None and _NOT_ARRIVED.search(text):
+        return None
+    parsed = parsed or _parse_generic(text)
     if parsed is None and sender == INSTAPAY_SENDER:
         return _parse_notice(text)
     return parsed
@@ -282,6 +324,23 @@ def parse_sms_payload(payload: Any) -> ParsedSms | None:
     if not isinstance(body, str):
         return None
     return parse_bank_sms(body, sender if isinstance(sender, str) else None)
+
+
+def is_not_received(body: str, sender: str | None = None) -> bool:
+    """The SMS is surely not about money received: money sent, spent or
+    charged, or money that has not arrived. False for wording Relay cannot
+    read, so a new bank format is still seen."""
+    parsed = parse_bank_sms(body, sender)
+    if parsed is not None:
+        return parsed.direction == SmsDirection.OUT
+    text = body.translate(_DIGITS)
+    if _NOT_ARRIVED.search(text):
+        return True
+    if _TO_ACCOUNT.search(text):
+        return False
+    if _SENT.search(text):
+        return True
+    return bool(_EXCLUDED.search(text)) and not _IN_WORDS.search(text)
 
 
 def window_bounds(

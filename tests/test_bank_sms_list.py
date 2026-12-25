@@ -1,9 +1,13 @@
 """Bank SMS tab, dashboard time range, and the daily report email."""
 
 from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import update
+
 from relay.infrastructure.daily_report import render, send_daily_report
+from relay.infrastructure.models import DeviceRow
 from tests.test_events import event, headers, provision
 
 CAIRO = ZoneInfo("Africa/Cairo")
@@ -51,6 +55,45 @@ async def test_bank_sms_lists_unused_and_amountless_messages(client, auth_header
     rows = only_unused.json()["items"]
     assert [row["amount"] for row in rows] == ["640.00"]
     assert rows[0]["reason"] == "no_receipt"
+
+
+async def test_money_out_and_refund_requests_are_not_listed(client, auth_headers, app):
+    """A transfer the account sent and a refund request showed among
+    the bank SMS, and their amounts among the unused money."""
+    _, bundle = await provision(client, auth_headers, "bank-sms-out-phone")
+    now = datetime.now(UTC) - timedelta(minutes=5)
+    for body in (
+        "notice: your account ********0000 was charged with IPN Outward with "
+        "amount EGP 650.00 on 25-10-2026 at 15:40 with reference 1a2b3c4d",
+        "notice: تم استلام الطلب لرد مبلغ من Online Shop بقيمة EGP 900.00 "
+        "و سيتم اضافته لحساب البطاقة بمجرد استلام المبلغ من التاجر.",
+        "notice: You have received EGP 640.00 via InstaPay",
+    ):
+        await _send_sms(client, bundle, body, now)
+    today = datetime.now(CAIRO).date()
+    params = {
+        "date_from": (today - timedelta(days=1)).isoformat(),
+        "date_to": today.isoformat(),
+    }
+    page = await client.get("/api/v1/bank-sms", headers=auth_headers, params=params)
+    body = page.json()
+    assert [row["amount"] for row in body["items"]] == ["640.00"]
+    assert body["counts"] == {"MATCHED": 0, "UNUSED": 1, "NO_AMOUNT": 0}
+    assert body["unused_totals"] == [{"currency": "EGP", "amount": "640.00"}]
+
+    # A company whose receipts are for money it sends needs those SMS.
+    async with app.state.database.session() as session:
+        await session.execute(
+            update(DeviceRow)
+            .where(DeviceRow.id == UUID(bundle["device_id"]))
+            .values(sms_direction="OUT")
+        )
+        await session.commit()
+    page = await client.get("/api/v1/bank-sms", headers=auth_headers, params=params)
+    assert sorted(row["amount"] for row in page.json()["items"]) == [
+        "640.00",
+        "650.00",
+    ]
 
 
 def test_why_an_sms_was_not_used():

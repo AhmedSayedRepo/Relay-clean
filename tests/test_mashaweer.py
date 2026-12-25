@@ -1,6 +1,7 @@
 """Photos of customers' transfers, sent by Mashaweer's couriers: read and
 matched like any receipt, and answered with what the bank SMS says."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -25,8 +26,11 @@ from relay.infrastructure.mashaweer import (
     parse_code,
     sync,
 )
+from relay.infrastructure.models import UserRow
+from relay.infrastructure.platform import join, new_company
 from relay.infrastructure.repositories import SqlUnitOfWork
-from relay.infrastructure.tenancy import for_each_company
+from relay.infrastructure.tenancy import DEFAULT_TENANT_ID, for_each_company
+from tests.conftest import ADMIN_EMAIL
 from tests.test_auto_confirm import FakeReader, _now, _text
 from tests.test_binary_objects import provision as provision_photos
 from tests.test_events import provision
@@ -38,6 +42,9 @@ URL = "/api/v1/settings/mashaweer"
 KEY = "ab" * 32
 HOST = "https://abcdefghijklmnopqrst.supabase.co"
 CODE = f"{HOST}|sb_publishable_test|{KEY}"
+FEES_URL = "/api/v1/settings/mashaweer-fees"
+FEES_KEY = "cd" * 32
+FEES_CODE = f"{HOST}|sb_publishable_test|{FEES_KEY}"
 SENT = "2026-12-23T10:00:00.123456+00:00"
 SMS = "notice: You have received EGP 410.00 via InstaPay"
 
@@ -52,9 +59,14 @@ class FakeMashaweer:
         self.says: str | None = None  # the state it keeps instead
         self.refuses = False
         self.unpaid = False
+        self.admin: FakeMashaweer | None = None  # the fees link's side
 
     def __call__(self, link: mashaweer.Link) -> "FakeMashaweer":
-        assert (link.url, link.secret) == (HOST, KEY)
+        assert link.url == HOST
+        if link.secret == FEES_KEY:
+            assert self.admin is not None
+            return self.admin
+        assert link.secret == KEY
         return self
 
     def check(self) -> None:
@@ -86,6 +98,7 @@ class FakeMashaweer:
 @pytest.fixture
 def shop(monkeypatch) -> FakeMashaweer:
     fake = FakeMashaweer()
+    fake.admin = FakeMashaweer()
     monkeypatch.setattr(mashaweer, "Client", fake)
     return fake
 
@@ -398,3 +411,197 @@ async def test_a_subscription_without_relay_is_shown(client, auth_headers, app, 
     shop.unpaid = False
     await _sync(app)
     assert (await client.get(URL, headers=auth_headers)).json()["problem"] is None
+
+
+async def test_the_fees_link_is_a_second_one(client, auth_headers, app, shop):
+    receipts, bank, _ = await _phones(client, auth_headers)
+    await client.put(URL, headers=auth_headers, json={"code": CODE})
+    assert (await client.get(FEES_URL, headers=auth_headers)).json()["linked"] is False
+    saved = await client.put(
+        FEES_URL,
+        headers=auth_headers,
+        json={"code": FEES_CODE, "device_id": bank["id"]},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["device_id"] == bank["id"]
+    assert FEES_KEY not in saved.text
+    # Each link asks its own side, and both phones are checked against their SMS.
+    fee = shop.admin.send("malformed_reference.png")
+    order = shop.send()
+    await _sync(app)
+    assert shop.answers == [(order, SENT, "checking", None)]
+    assert shop.admin.answers == [(fee, SENT, "checking", None)]
+    async with app.state.database.session() as session:
+        assert UUID(bank["id"]) in await sms_phones_for(session, UUID(bank["id"]))
+    # Unlinking one leaves the other.
+    gone = await client.delete(FEES_URL, headers=auth_headers)
+    assert gone.json()["linked"] is False
+    shown = (await client.get(URL, headers=auth_headers)).json()
+    assert shown["linked"] is True and shown["device_id"] == receipts["id"]
+    async with app.state.database.session() as session:
+        assert UUID(bank["id"]) not in await sms_phones_for(session, UUID(bank["id"]))
+
+
+async def test_a_fee_takes_only_an_sms_near_the_time_it_was_sent(
+    client, auth_headers, app, shop
+):
+    """Many couriers pay the same fee the same day: a photo cannot claim the
+    SMS of a payment made hours before or after it."""
+    _, _, bundle = await _phones(client, auth_headers)
+    saved = await client.put(FEES_URL, headers=auth_headers, json={"code": FEES_CODE})
+    assert saved.status_code == 200, saved.text
+    late = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    fee = shop.admin.send(sent_at=late)
+    await _sync(app)
+    await _send_sms(client, bundle, SMS, _now())
+    await _read(app)
+    await _sync(app)
+    assert shop.admin.answers == [(fee, late, "checking", None)]
+    # The same SMS is free for the fee it was paid for.
+    now = datetime.now(UTC).isoformat()
+    mine = shop.admin.send("malformed_reference.png", sent_at=now)
+    await _sync(app)
+    await _read(app)
+    await _sync(app)
+    assert shop.admin.answers[2:] == [(mine, now, "confirmed", "410.00")]
+    assert shop.answers == []
+
+
+PAIR_URL = "/api/v1/settings/mashaweer-pair"
+one_ticket = "ef" * 32
+
+
+class FakePairing:
+    """Mashaweer's two calls for a link made with a ticket."""
+
+    def __init__(self) -> None:
+        self.admin = False
+        self.name: str | None = "Test shop"
+        self.key = KEY
+        self.spent: list[str] = []
+
+    def info(self, url: str, public_key: str, ticket: str) -> mashaweer.Pairing:
+        assert (url, public_key) == (HOST, "sb_publishable_test")
+        if ticket in self.spent:
+            raise mashaweer.TicketExpired
+        return mashaweer.Pairing(self.admin, self.name)
+
+    def claim(self, url: str, public_key: str, ticket: str) -> str:
+        self.info(url, public_key, ticket)
+        self.spent.append(ticket)
+        return self.key
+
+
+@pytest.fixture
+def pairing(monkeypatch, app) -> FakePairing:
+    fake = FakePairing()
+    monkeypatch.setattr(mashaweer, "pairing_info", fake.info)
+    monkeypatch.setattr(mashaweer, "claim_pairing", fake.claim)
+    app.state.settings.mashaweer_urls = [HOST]
+    return fake
+
+
+def _ask(url: str = HOST) -> dict[str, str]:
+    return {"url": url, "public_key": "sb_publishable_test", "ticket": one_ticket}
+
+
+async def test_a_ticket_links_the_shop_once(
+    client, auth_headers, app, shop, pairing, assert_error
+):
+    info = f"{PAIR_URL}/info"
+    assert_error(await client.post(info, json=_ask()), 401)
+    seen = await client.post(info, headers=auth_headers, json=_ask())
+    assert seen.json() == {
+        "admin": False,
+        "shop_name": "Test shop",
+        "company_id": str(DEFAULT_TENANT_ID),
+        "company_name": seen.json()["company_name"],
+        "company_name_ar": seen.json()["company_name_ar"],
+        "has_shop": False,
+        "linked": False,
+        "device_id": None,
+        "devices": [],
+    }
+    # No bank phone yet: refused, and the ticket is not used up.
+    early = await client.post(PAIR_URL, headers=auth_headers, json=_ask())
+    assert early.status_code == 409 and pairing.spent == []
+
+    receipts, _, _ = await _phones(client, auth_headers)
+    done = await client.post(PAIR_URL, headers=auth_headers, json=_ask())
+    assert done.status_code == 200, done.text
+    assert done.json()["linked"] is True
+    assert done.json()["device_id"] == receipts["id"]
+    assert KEY not in done.text
+    async with app.state.database.session() as session:
+        link = await mashaweer.load_link(session, app.state.settings)
+        assert link is not None and (link.url, link.secret) == (HOST, KEY)
+        assert await mashaweer.load_link(session, app.state.settings, True) is None
+
+    again = await client.post(PAIR_URL, headers=auth_headers, json=_ask())
+    assert again.status_code == 410
+
+
+async def test_a_link_from_somewhere_else_is_not_followed(
+    client, auth_headers, shop, pairing
+):
+    other = _ask("https://zzzzzzzzzzzzzzzzzzzz.supabase.co")
+    for url in (f"{PAIR_URL}/info", PAIR_URL):
+        refused = await client.post(url, headers=auth_headers, json=other)
+        assert refused.status_code == 422
+    assert pairing.spent == []
+
+
+async def test_only_the_platform_owner_links_the_fees(
+    client, auth_headers, app, shop, pairing
+):
+    pairing.admin, pairing.name, pairing.key = True, None, FEES_KEY
+    await _phones(client, auth_headers)
+    denied = await client.post(PAIR_URL, headers=auth_headers, json=_ask())
+    assert denied.status_code == 403 and pairing.spent == []
+
+    async with app.state.database.session() as session:
+        await session.execute(
+            update(UserRow)
+            .where(UserRow.email == ADMIN_EMAIL)
+            .values(platform_admin=True)
+        )
+        await session.commit()
+    done = await client.post(PAIR_URL, headers=auth_headers, json=_ask())
+    assert done.status_code == 200, done.text
+    async with app.state.database.session() as session:
+        link = await mashaweer.load_link(session, app.state.settings, True)
+        assert link is not None and link.secret == FEES_KEY
+        assert await mashaweer.load_link(session, app.state.settings) is None
+
+
+async def test_the_link_goes_to_the_company_the_page_names(
+    client, auth_headers, app, shop, pairing
+):
+    """A person of two companies says which one the request is for."""
+    info = f"{PAIR_URL}/info"
+    async with app.state.database.session() as session:
+        user = await session.scalar(select(UserRow).where(UserRow.email == ADMIN_EMAIL))
+        company = await new_company(session, "Delivery fees", None)
+        await join(session, user.id, company.id)
+        await session.commit()
+        chosen = str(company.id)
+    seen = await client.post(
+        info, headers=auth_headers | {"X-Relay-Tenant": chosen}, json=_ask()
+    )
+    assert seen.status_code == 200, seen.text
+    assert seen.json()["company_id"] == chosen
+    assert seen.json()["company_name"] == "Delivery fees"
+
+
+def test_a_used_ticket_is_told_apart(monkeypatch):
+    def answer(request, most):
+        assert request.full_url == f"{HOST}/rest/v1/rpc/relay_claim_pairing"
+        return json.dumps(KEY).encode()
+
+    monkeypatch.setattr(mashaweer, "_send", answer)
+    assert mashaweer.claim_pairing(HOST, "sb_publishable_test", one_ticket) == KEY
+    monkeypatch.setattr(mashaweer, "_send", lambda request, most: b"[]")
+    with pytest.raises(mashaweer.TicketExpired):
+        mashaweer.pairing_info(HOST, "sb_publishable_test", one_ticket)
+    with pytest.raises(ValueError):
+        mashaweer.claim_pairing(HOST, "sb_publishable_test", one_ticket)

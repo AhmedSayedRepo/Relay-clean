@@ -129,14 +129,21 @@ class SqlEventRepository:
             row.metadata_json = metadata
 
     async def same_sms_seen(
-        self, device_id: UUID, occurred_at: datetime, sender: str, body: str
+        self,
+        device_id: UUID,
+        occurred_at: datetime,
+        sender: str,
+        body: str,
+        *,
+        caught_up_only: bool = False,
     ) -> bool:
         """The same bank SMS (sender, text, time received) already stored by
         this phone, e.g. from before the app was reinstalled and caught up its
         inbox. Only this phone's: another phone's SMS neither hides nor
-        reveals one."""
-        rows = await self.session.scalars(
-            select(RawEventRow.payload).where(
+        reveals one. ``caught_up_only`` looks only at SMS read from the inbox
+        (event ids of UUID version 3)."""
+        rows = await self.session.execute(
+            select(RawEventRow.payload, RawEventRow.event_id).where(
                 RawEventRow.collector == "sms",
                 RawEventRow.device_id == device_id,
                 RawEventRow.occurred_at == occurred_at,
@@ -146,7 +153,8 @@ class SqlEventRepository:
             isinstance(payload, dict)
             and payload.get("sender") == sender
             and payload.get("body") == body
-            for payload in rows
+            and (not caught_up_only or event_id.version == 3)
+            for payload, event_id in rows.all()
         )
 
     async def by_identity(
