@@ -1,0 +1,311 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-relay}
+      POSTGRES_DB: ${POSTGRES_DB:-relay}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - relay_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - relay_internal
+
+  backend:
+    build: .
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_NAME: ${APP_NAME:-Relay}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env using hostname db}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+      JWT_ISSUER: ${JWT_ISSUER:-relay}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-relay-admin}
+      CORS_ORIGINS: ${CORS_ORIGINS:-[]}
+      ALLOWED_HOSTS: '${ALLOWED_HOSTS:-["localhost","127.0.0.1","testserver"]}'
+      READINESS_TIMEOUT_SECONDS: ${READINESS_TIMEOUT_SECONDS:-3}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
+      DB_POOL_TIMEOUT_SECONDS: ${DB_POOL_TIMEOUT_SECONDS:-5}
+      IMAGE_OBJECT_RETENTION_DAYS: ${IMAGE_OBJECT_RETENTION_DAYS:-14}
+      TRANSACTION_RETENTION_DAYS: ${TRANSACTION_RETENTION_DAYS:-730}
+      IMAGE_UPLOAD_SESSION_HOURS: ${IMAGE_UPLOAD_SESSION_HOURS:-24}
+      IMAGE_MAX_ACTIVE_UPLOADS: ${IMAGE_MAX_ACTIVE_UPLOADS:-3}
+      IMAGE_UPLOADS_PER_HOUR: ${IMAGE_UPLOADS_PER_HOUR:-120}
+      IMAGE_STORED_BYTES_PER_DEVICE: ${IMAGE_STORED_BYTES_PER_DEVICE:-536870912}
+      OBJECT_STORAGE_ROOT: /var/lib/relay/objects
+      OCR_TESSERACT_EXECUTABLE: ${OCR_TESSERACT_EXECUTABLE:-/usr/bin/tesseract}
+      OCR_TESSDATA_DIR: ${OCR_TESSDATA_DIR:-/usr/share/tesseract-ocr/5/tessdata}
+      OCR_LANGUAGES: '${OCR_LANGUAGES:-["eng","ara"]}'
+      OCR_TIMEOUT_SECONDS: ${OCR_TIMEOUT_SECONDS:-20}
+      PROCESSING_STALE_MINUTES: ${PROCESSING_STALE_MINUTES:-5}
+      PROCESSING_BATCH_LIMIT: ${PROCESSING_BATCH_LIMIT:-10}
+      OPERATOR_AUDIT_RETENTION_DAYS: ${OPERATOR_AUDIT_RETENTION_DAYS:-365}
+      TRAINING_DATASET_ROOT: /var/lib/relay/training-dataset
+      RECEIPT_TIMEZONE: ${RECEIPT_TIMEZONE:-Africa/Cairo}
+      # Optional "Forgot password" email links (docs/account-recovery.md).
+      OPERATOR_PUBLIC_URL: ${OPERATOR_PUBLIC_URL:-}
+      PASSWORD_RESET_MINUTES: ${PASSWORD_RESET_MINUTES:-15}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      DAILY_REPORT_EMAIL: ${DAILY_REPORT_EMAIL:-}
+      SESSION_IDLE_HOURS: ${SESSION_IDLE_HOURS:-12}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    volumes:
+      - relay_object_data:/var/lib/relay/objects
+      - relay_training_data:/var/lib/relay/training-dataset
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 128
+    cpus: "1.0"
+    networks:
+      - relay_internal
+      # The internal network cannot publish ports or send email; the backend
+      # alone also joins this one. The database stays internal-only.
+      - relay_edge
+
+  worker:
+    profiles: ["worker"]
+    build: .
+    command: ["python", "-m", "relay.infrastructure.cli", "process-pending-images"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_NAME: ${APP_NAME:-Relay Worker}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env using hostname db}
+      JWT_SECRET: ${WORKER_JWT_SECRET:?Set an independent WORKER_JWT_SECRET in .env}
+      ALLOWED_HOSTS: '${ALLOWED_HOSTS:-["localhost","127.0.0.1","testserver"]}'
+      OBJECT_STORAGE_ROOT: /var/lib/relay/objects
+      OCR_TESSERACT_EXECUTABLE: ${OCR_TESSERACT_EXECUTABLE:-/usr/bin/tesseract}
+      OCR_TESSDATA_DIR: ${OCR_TESSDATA_DIR:-/usr/share/tesseract-ocr/5/tessdata}
+      OCR_LANGUAGES: '${OCR_LANGUAGES:-["eng","ara"]}'
+      OCR_TIMEOUT_SECONDS: ${OCR_TIMEOUT_SECONDS:-20}
+      PROCESSING_STALE_MINUTES: ${PROCESSING_STALE_MINUTES:-5}
+      PROCESSING_BATCH_LIMIT: ${PROCESSING_BATCH_LIMIT:-10}
+    depends_on:
+      db:
+        condition: service_healthy
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    volumes:
+      - relay_object_data:/var/lib/relay/objects:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 64
+    cpus: "1.0"
+    networks:
+      - relay_internal
+
+  reader:
+    profiles: ["reader"]
+    build:
+      context: .
+      dockerfile: Dockerfile.reader
+    # Long-running: the model stays loaded; every minute it reads new
+    # receipts, matches bank SMS and auto-confirms.
+    command: ["python", "-m", "relay.infrastructure.cli", "reader-loop"]
+    # No web server here, so the backend image's HTTP health check does not apply.
+    healthcheck:
+      disable: true
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_NAME: ${APP_NAME:-Relay Reader}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env using hostname db}
+      JWT_SECRET: ${WORKER_JWT_SECRET:?Set an independent WORKER_JWT_SECRET in .env}
+      ALLOWED_HOSTS: '${ALLOWED_HOSTS:-["localhost","127.0.0.1","testserver"]}'
+      OBJECT_STORAGE_ROOT: /var/lib/relay/objects
+      RECEIPT_TIMEZONE: ${RECEIPT_TIMEZONE:-Africa/Cairo}
+      OCR_TESSERACT_EXECUTABLE: ${OCR_TESSERACT_EXECUTABLE:-/usr/bin/tesseract}
+      OCR_TESSDATA_DIR: ${OCR_TESSDATA_DIR:-/usr/share/tesseract-ocr/5/tessdata}
+      OCR_LANGUAGES: '${OCR_LANGUAGES:-["eng","ara"]}'
+      OCR_TIMEOUT_SECONDS: ${OCR_TIMEOUT_SECONDS:-20}
+      PROCESSING_STALE_MINUTES: ${PROCESSING_STALE_MINUTES:-5}
+      PROCESSING_BATCH_LIMIT: ${PROCESSING_BATCH_LIMIT:-10}
+      # Classic PaddleOCR is the first reader: wait this long for it on a
+      # new receipt before Tesseract alone decides.
+      RELAY_PPOCR_WAIT_MINUTES: ${RELAY_PPOCR_WAIT_MINUTES:-10}
+    depends_on:
+      db:
+        condition: service_healthy
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    volumes:
+      - relay_object_data:/var/lib/relay/objects:ro
+      - ./model:/model:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 6g
+    pids_limit: 128
+    cpus: "2.0"
+    networks:
+      - relay_internal
+
+  # Third receipt reader, under trial: PaddleOCR-VL (0.9B vision-language
+  # model) served by llama.cpp on this machine. The model (~1.5 GB) is
+  # downloaded from Hugging Face once into relay_vl_models; images never
+  # leave the server. Only the "vl" service below talks to it.
+  ocr:
+    profiles: ["reader"]
+    # Pinned: the build the server runs today (a moved tag cannot swap it).
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:5b43086e3ba7ea5794d72904654f6cd41224a9b1c6ac0398f4940ee380d30f23
+    command:
+      # Which model: PaddleOCR-VL by default; GLM-OCR with
+      # OCR_MODEL=ggml-org/GLM-OCR-GGUF (see docs/model-reader.md).
+      - "-hf"
+      - "${OCR_MODEL:-PaddlePaddle/PaddleOCR-VL-1.5-GGUF}"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "--temp"
+      - "0"
+      - "-c"
+      - "8192"
+      # One receipt at a time, with every thread on it (the server has 2 CPUs).
+      - "--parallel"
+      - "1"
+      - "--threads"
+      - "${OCR_THREADS:-2}"
+      # GLM-OCR needs it off; no effect on speed on a CPU.
+      - "--flash-attn"
+      - "off"
+    environment:
+      LLAMA_CACHE: /models
+    volumes:
+      - relay_vl_models:/models
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 3g
+    cpus: "${OCR_CPUS:-2.0}"
+    networks:
+      - relay_internal
+      # Internet only to download the model the first time; no ports published.
+      - relay_edge
+
+  # Sends each receipt image to "ocr" once and stores the text it reads.
+  # Not used for confirming yet: eval-reader compares it with the current
+  # reader on confirmed receipts first.
+  vl:
+    profiles: ["reader"]
+    build: .
+    command: ["python", "-m", "relay.infrastructure.cli", "vl-loop"]
+    healthcheck:
+      disable: true
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_NAME: ${APP_NAME:-Relay Model Reader}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env using hostname db}
+      JWT_SECRET: ${WORKER_JWT_SECRET:?Set an independent WORKER_JWT_SECRET in .env}
+      ALLOWED_HOSTS: '${ALLOWED_HOSTS:-["localhost","127.0.0.1","testserver"]}'
+      OBJECT_STORAGE_ROOT: /var/lib/relay/objects
+      RELAY_VL_URL: http://ocr:8080
+      # Each model's readings are kept apart so they can be compared.
+      RELAY_VL_VERSION: ${RELAY_VL_VERSION:-vl_ocr_v1}
+      RELAY_VL_PROMPT: ${RELAY_VL_PROMPT:-OCR:}
+      RECEIPT_TIMEZONE: ${RECEIPT_TIMEZONE:-Africa/Cairo}
+    depends_on:
+      db:
+        condition: service_healthy
+      ocr:
+        condition: service_started
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    volumes:
+      - relay_object_data:/var/lib/relay/objects:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    pids_limit: 64
+    cpus: "0.5"
+    networks:
+      - relay_internal
+
+  # Classic PaddleOCR (PP-OCR) reader, under trial: fast on a CPU, so it
+  # reads every receipt within seconds, all day. Models are inside the image.
+  ppocr:
+    profiles: ["reader"]
+    build:
+      context: .
+      dockerfile: Dockerfile.ppocr
+    command: ["python", "-m", "relay.infrastructure.cli", "ppocr-loop"]
+    healthcheck:
+      disable: true
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_NAME: ${APP_NAME:-Relay PP-OCR}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env using hostname db}
+      JWT_SECRET: ${WORKER_JWT_SECRET:?Set an independent WORKER_JWT_SECRET in .env}
+      ALLOWED_HOSTS: '${ALLOWED_HOSTS:-["localhost","127.0.0.1","testserver"]}'
+      OBJECT_STORAGE_ROOT: /var/lib/relay/objects
+      OMP_NUM_THREADS: "1"
+      # PP-OCRv6 medium in reading again: off; RELAY_V6_MEDIUM=1 in .env turns it on.
+      RELAY_V6_MEDIUM: ${RELAY_V6_MEDIUM:-0}
+    depends_on:
+      db:
+        condition: service_healthy
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    volumes:
+      - relay_object_data:/var/lib/relay/objects:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 2500m
+    pids_limit: 64
+    cpus: "1.0"
+    networks:
+      - relay_internal
+
+volumes:
+  relay_postgres_data:
+  relay_object_data:
+  relay_training_data:
+  relay_vl_models:
+
+networks:
+  relay_internal:
+    internal: true
+  relay_edge: {}

@@ -1,0 +1,50 @@
+# Cloud server overlay: HTTPS on ports 80/443 through Caddy, nothing else exposed.
+# Use through deploy/dc.sh, which passes both files to docker compose.
+services:
+  db:
+    ports: !reset []
+    restart: unless-stopped
+
+  backend:
+    ports: !reset []
+    restart: unless-stopped
+
+  reader:
+    restart: unless-stopped
+
+  ocr:
+    restart: unless-stopped
+
+  vl:
+    restart: unless-stopped
+
+  ppocr:
+    restart: unless-stopped
+    # Reading again loads PP-OCRv5 server and PP-OCRv6 medium next to the
+    # small engines: 2.5 GB ran out (OOM). Model files are fetched on the
+    # host into /opt/relay-hf/rapidocr (the container has no internet).
+    mem_limit: 4000m
+    volumes:
+      - /opt/relay-hf:/hf:ro
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?Set RELAY_DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - backend
+    networks:
+      - relay_edge
+
+volumes:
+  caddy_data:
+  caddy_config:

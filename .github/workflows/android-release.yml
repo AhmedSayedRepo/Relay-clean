@@ -1,0 +1,305 @@
+name: Android release
+
+# Builds the signed Relay APKs and publishes them as a GitHub Release. Each
+# app can be released on its own: Relay Receipts, Relay Bank SMS (full flavor)
+# and Relay Operator. Start it from release.bat, from the GitHub app on a
+# phone (Actions → Android release → Run workflow: leave the version empty
+# for the repo's one version, and write the apps or "all"), or by pushing a tag.
+# Left empty after that version was already released, the version goes up by
+# one patch by itself: notes from the changes merged since, committed to main.
+# The one version lives in frontend/package.json: the portal shows it too, and
+# the apps and the portal each need notes for it (WhatsNew.kt, releaseNotes.ts).
+# Tags:
+#   agent-v0.9.0                      Receipts + Operator
+#   agent-v0.9.0-bank                 Receipts + Operator + Bank SMS
+#   agent-v0.9.0-only-operator        only the listed apps (any of receipts,
+#   agent-v0.9.0-only-receipts-bank   bank, operator)
+on:
+  push:
+    tags: ["agent-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (empty: the one in frontend/package.json, or the next one if that is already released)"
+        required: false
+        default: ""
+      apps:
+        description: "Apps: all, or any of receipts, bank, operator (comma separated)"
+        default: "receipts,operator"
+      bank_sms:
+        description: "Also release Relay Bank SMS (older way of asking)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  # Starts the Deploy workflow once the apps are published.
+  actions: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+      APPS_INPUT: ${{ inputs.apps }}
+      BANK_INPUT: ${{ inputs.bank_sms && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The write token is not left in .git for the Gradle build; the
+          # release steps get their own GH_TOKEN.
+          persist-credentials: false
+          # The changes since the last version, for notes when it goes up.
+          fetch-depth: 300
+      - name: Check release settings
+        env:
+          KEYSTORE: ${{ secrets.RELAY_KEYSTORE_BASE64 }}
+          BASE_URL: ${{ vars.RELAY_BASE_URL }}
+        run: |
+          missing=""
+          [ -n "$KEYSTORE" ] || missing="$missing secret RELAY_KEYSTORE_BASE64;"
+          [ -n "$BASE_URL" ] || missing="$missing variable RELAY_BASE_URL;"
+          if [ -n "$missing" ]; then
+            echo "::error title=release-settings::Missing:$missing see docs/android-release.md"
+            exit 1
+          fi
+          case "$BASE_URL" in https://*/) ;; *)
+            echo "::error title=release-settings::RELAY_BASE_URL must be an https origin ending with /"
+            exit 1 ;;
+          esac
+      - name: Choose the version
+        env:
+          RELEASE_REPO: ${{ vars.RELAY_RELEASE_REPO || github.repository }}
+          GH_TOKEN: ${{ secrets.RELAY_RELEASE_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION// /}"
+          # One version for the apps and the portal: frontend/package.json.
+          repo_version=$(python3 -c "import json; print(json.load(open('frontend/package.json'))['version'])")
+          if [ -z "$VERSION" ]; then
+            VERSION="$repo_version"
+            # Left empty: may go up by itself if already released (next steps).
+            echo "AUTO_VERSION=true" >> "$GITHUB_ENV"
+            echo "::notice title=release-version::Version $VERSION (frontend/package.json)"
+          fi
+          case "${VERSION#agent-v}" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error title=release-version::Version must look like 0.9.6, not '$VERSION'."; exit 1 ;;
+          esac
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          plain="${VERSION#agent-v}"; plain="${plain%%-*}"
+          if [ "$plain" != "$repo_version" ]; then
+            echo "::error title=release-version::The apps and the portal share one version: put $plain in frontend/package.json (now $repo_version), with its notes, and merge first."
+            exit 1
+          fi
+          grep -q "\"$plain\" to" android/app/src/main/java/com/relay/agent/presentation/WhatsNew.kt || {
+            echo "::error title=release-notes::No notes for $plain in WhatsNew.kt: add them (the apps show them after updating) and merge first."
+            exit 1
+          }
+      - name: Choose the apps
+        env:
+          RELEASE_REPO: ${{ vars.RELAY_RELEASE_REPO || github.repository }}
+          GH_TOKEN: ${{ secrets.RELAY_RELEASE_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          raw="${VERSION#agent-v}"
+          version="${raw%%-*}"
+          suffix=""; [ "$raw" != "$version" ] && suffix="-${raw#*-}-"
+          if [ -n "${APPS_INPUT:-}" ]; then
+            apps=",${APPS_INPUT// /},"
+            apps="${apps,,}"
+            [[ "$apps" == *,all,* ]] && apps=",receipts,bank,operator,"
+          elif [[ "$suffix" == *-only-* ]]; then
+            apps=",${suffix//-/,},"
+          else
+            apps=",receipts,operator,"
+            [[ "$suffix" == *-bank-* ]] && apps="${apps}bank,"
+          fi
+          [ "${BANK_INPUT:-false}" = true ] && apps="${apps}bank,"
+          receipts=false; bank=false; operator=false
+          [[ "$apps" == *,receipts,* ]] && receipts=true
+          [[ "$apps" == *,bank,* ]] && bank=true
+          [[ "$apps" == *,operator,* ]] && operator=true
+          if [ "$receipts$bank$operator" = falsefalsefalse ]; then
+            echo "::error title=release-apps::No app chosen. Use receipts, bank or operator."
+            exit 1
+          fi
+          # Same version twice for one app: the phones would not see it as new.
+          released=$(gh api "repos/$RELEASE_REPO/releases/tags/agent-v$version" -q '.assets[].name' 2>/dev/null || true)
+          for pair in "$receipts:relay-receipts" "$bank:relay-bank-sms" "$operator:relay-operator"; do
+            if [ "${pair%%:*}" = true ] && grep -qx "${pair#*:}-$version.apk" <<< "$released"; then
+              if [ "${AUTO_VERSION:-false}" = true ]; then
+                # Version left empty: the next step raises it by one patch.
+                echo "::notice title=release-version::${pair#*:} $version is already released: going up to the next version."
+                echo "NEED_BUMP=true" >> "$GITHUB_ENV"
+                break
+              fi
+              echo "::error title=release-version::${pair#*:} $version is already released: leave the version empty to go up by itself, or raise it in frontend/package.json with its notes and merge first."
+              exit 1
+            fi
+          done
+          {
+            echo "APP_VERSION=$version"
+            echo "RECEIPTS=$receipts"
+            echo "BANK_SMS=$bank"
+            echo "OPERATOR=$operator"
+          } >> "$GITHUB_ENV"
+          echo "::notice title=release-apps::$version: receipts=$receipts bank=$bank operator=$operator"
+      - name: Raise the version (already released)
+        if: env.NEED_BUMP == 'true'
+        env:
+          RELEASE_REPO: ${{ vars.RELAY_RELEASE_REPO || github.repository }}
+          GH_TOKEN: ${{ secrets.RELAY_RELEASE_TOKEN || github.token }}
+          # Pushes the new version to main (this repository only).
+          PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          current="$APP_VERSION"
+          next() { python3 -c "import sys; sys.path.insert(0, '.'); from tools.release_bump import next_patch; print(next_patch('$1'))"; }
+          taken() {
+            local names; names=$(gh api "repos/$RELEASE_REPO/releases/tags/agent-v$1" -q '.assets[].name' 2>/dev/null || true)
+            { [ "$RECEIPTS" = true ] && grep -qx "relay-receipts-$1.apk" <<< "$names"; } ||
+              { [ "$BANK_SMS" = true ] && grep -qx "relay-bank-sms-$1.apk" <<< "$names"; } ||
+              { [ "$OPERATOR" = true ] && grep -qx "relay-operator-$1.apk" <<< "$names"; }
+          }
+          version=$(next "$current")
+          while taken "$version"; do version=$(next "$version"); done
+          # The notes: every change merged since the commit that set $current.
+          since=$(git log -1 --format=%H -G"\"version\": \"$current\"" -- frontend/package.json || true)
+          range="HEAD~20..HEAD"; [ -n "$since" ] && range="$since..HEAD"
+          git log --no-merges --format=%s "$range" | python3 tools/release_bump.py "$version" "$(date -u +%F)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -am "Version $version with its release notes" -m "Raised by the Android release: $current was already released."
+          if ! git push -q "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main; then
+            echo "::error title=release-version::Could not save version $version to main (main changed while this ran?). Start the release again."
+            exit 1
+          fi
+          {
+            echo "APP_VERSION=$version"
+            echo "VERSION=$version"
+            echo "RELEASE_SHA=$(git rev-parse HEAD)"
+          } >> "$GITHUB_ENV"
+          echo "::notice title=release-version::Version $version, saved to main with its notes."
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install pinned Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Build signed APKs
+        working-directory: android
+        env:
+          RELAY_KEYSTORE_BASE64: ${{ secrets.RELAY_KEYSTORE_BASE64 }}
+          RELAY_KEYSTORE_PASSWORD: ${{ secrets.RELAY_KEYSTORE_PASSWORD }}
+          RELAY_KEY_ALIAS: ${{ secrets.RELAY_KEY_ALIAS }}
+          RELAY_KEY_PASSWORD: ${{ secrets.RELAY_KEY_PASSWORD }}
+          RELAY_BASE_URL: ${{ vars.RELAY_BASE_URL }}
+        run: |
+          set -euo pipefail
+          version="$APP_VERSION"
+          export RELAY_KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+          printf '%s' "$RELAY_KEYSTORE_BASE64" | base64 --decode > "$RELAY_KEYSTORE_FILE"
+          chmod +x gradlew
+          tasks=(); flavors=""
+          [ "$RECEIPTS" = true ] && tasks+=(:app:assembleReceiptsRelease) && flavors="receipts"
+          [ "$BANK_SMS" = true ] && tasks+=(:app:assembleFullRelease) && flavors="$flavors full"
+          [ "$OPERATOR" = true ] && tasks+=(:operator:assembleRelease)
+          ./gradlew --no-daemon "${tasks[@]}" \
+            -PrelayBaseUrl="$RELAY_BASE_URL" \
+            -PrelayVersionName="$version" \
+            -PrelayVersionCode="$((1000 + GITHUB_RUN_NUMBER))" 2>&1 | tee release.log
+          rm -f "$RELAY_KEYSTORE_FILE"
+          mkdir -p "$RUNNER_TEMP/out"
+          for flavor in $flavors; do
+            apk="app/build/outputs/apk/$flavor/release/app-$flavor-release.apk"
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | head -3
+            # Each app is named after its job; the unversioned copy keeps the
+            # landing page's releases/latest/download links working.
+            base="relay-bank-sms"
+            [ "$flavor" = receipts ] && base="relay-receipts"
+            cp "$apk" "$RUNNER_TEMP/out/$base-$version.apk"
+            cp "$apk" "$RUNNER_TEMP/out/$base.apk"
+            name="$base-$version.apk"
+            (cd "$RUNNER_TEMP/out" && sha256sum "$name" > "$name.sha256")
+            cat "$RUNNER_TEMP/out/$name.sha256"
+          done
+          if [ "$OPERATOR" = true ]; then
+            # Relay Operator: the portal as a phone app (its own app id).
+            apk="operator/build/outputs/apk/release/operator-release.apk"
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | head -3
+            cp "$apk" "$RUNNER_TEMP/out/relay-operator-$version.apk"
+            cp "$apk" "$RUNNER_TEMP/out/relay-operator.apk"
+            (cd "$RUNNER_TEMP/out" && sha256sum "relay-operator-$version.apk" > "relay-operator-$version.apk.sha256")
+          fi
+      - name: Report build errors
+        if: failure()
+        working-directory: android
+        run: |
+          grep -E "^e: |error:|FAILED|What went wrong" release.log 2>/dev/null | head -10 | while IFS= read -r line; do
+            echo "::error title=release-build::${line}"
+          done
+      - name: Publish GitHub Release
+        env:
+          # Optional: a public repo (owner/name) and a token that can write to it,
+          # so people without access to this private repo can download the APK.
+          RELEASE_REPO: ${{ vars.RELAY_RELEASE_REPO || github.repository }}
+          GH_TOKEN: ${{ secrets.RELAY_RELEASE_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          tag="agent-v$APP_VERSION"
+          notes="Relay $APP_VERSION for Android 8.0 or newer."
+          sha() { cut -d' ' -f1 "$RUNNER_TEMP/out/$1-$APP_VERSION.apk.sha256"; }
+          if [ "$RECEIPTS" = true ]; then
+            notes="$notes relay-receipts-$APP_VERSION.apk (Relay Receipts, no SMS access; SHA-256 $(sha relay-receipts))."
+          fi
+          if [ "$BANK_SMS" = true ]; then
+            notes="$notes relay-bank-sms-$APP_VERSION.apk (Relay Bank SMS, for the phone that receives bank SMS; SHA-256 $(sha relay-bank-sms))."
+          fi
+          if [ "$OPERATOR" = true ]; then
+            notes="$notes relay-operator-$APP_VERSION.apk (Relay Operator, the portal as a phone app; SHA-256 $(sha relay-operator))."
+          fi
+          # This commit only exists in this repo; a separate release repo tags its own default branch.
+          target=()
+          [ "$RELEASE_REPO" = "$GITHUB_REPOSITORY" ] && target=(--target "${RELEASE_SHA:-$GITHUB_SHA}")
+          if gh release view "$tag" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release upload "$tag" "$RUNNER_TEMP"/out/* --repo "$RELEASE_REPO" --clobber
+          else
+            gh release create "$tag" "$RUNNER_TEMP"/out/* --repo "$RELEASE_REPO" \
+              --title "Relay $APP_VERSION" --notes "$notes" "${target[@]}"
+          fi
+          # One fixed release per app keeps that app's newest APK at a stable
+          # link for the landing page, since a release may leave an app out.
+          keep() {
+            local fixed="$1" file="$2" title="$3"
+            local dir="$RUNNER_TEMP/fixed-$fixed"; mkdir -p "$dir"
+            cp "$RUNNER_TEMP/out/$file" "$dir/$file"
+            if gh release view "$fixed" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+              gh release edit "$fixed" --repo "$RELEASE_REPO" --title "$title $APP_VERSION" --latest=false
+              gh release upload "$fixed" "$dir/$file" --repo "$RELEASE_REPO" --clobber
+            else
+              gh release create "$fixed" "$dir/$file" --repo "$RELEASE_REPO" \
+                --title "$title $APP_VERSION" --notes "Latest $title." --latest=false "${target[@]}"
+            fi
+            echo "::notice title=$fixed::https://github.com/$RELEASE_REPO/releases/download/$tag/${file%.apk}-$APP_VERSION.apk"
+          }
+          [ "$RECEIPTS" = true ] && keep receipts-app relay-receipts.apk "Relay Receipts"
+          [ "$BANK_SMS" = true ] && keep bank-sms relay-bank-sms.apk "Relay Bank SMS"
+          [ "$OPERATOR" = true ] && keep operator-app relay-operator.apk "Relay Operator"
+          true
+      - name: Deploy the server, so it announces this version
+        # The phones update only when the server names the new version, and
+        # the server reads it from frontend/package.json as last deployed. A
+        # deploy before a release that raises the version left the server on
+        # the old one and no phone updated (21 Dec, 1.0.9).
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/dispatches" -f ref=main
+          echo "::notice title=deploy::Deploy started for main ($APP_VERSION): the server announces it a minute after it ends, and each phone updates at its next check-in."

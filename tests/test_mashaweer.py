@@ -1,0 +1,400 @@
+"""Photos of customers' transfers, sent by Mashaweer's couriers: read and
+matched like any receipt, and answered with what the bank SMS says."""
+
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select, update
+
+from relay.application.processing import ProcessingService
+from relay.application.receipts import InstaPayReceiptParser
+from relay.domain.permissions import allowed
+from relay.domain.users import Role
+from relay.infrastructure import mashaweer
+from relay.infrastructure.bank_accounts import sms_phones_by_device, sms_phones_for
+from relay.infrastructure.cli import auto_confirm, model_suggest
+from relay.infrastructure.email_settings import get_setting
+from relay.infrastructure.image_processing import PillowImagePreprocessor
+from relay.infrastructure.mashaweer import (
+    BadCode,
+    KeyRefused,
+    MashaweerTransferRow,
+    NotInPlan,
+    Transfer,
+    parse_code,
+    sync,
+)
+from relay.infrastructure.repositories import SqlUnitOfWork
+from relay.infrastructure.tenancy import for_each_company
+from tests.test_auto_confirm import FakeReader, _now, _text
+from tests.test_binary_objects import provision as provision_photos
+from tests.test_events import provision
+from tests.test_evidence_backend import EvidenceFixture
+from tests.test_processing import FIXTURES, FakeOcr
+from tests.test_sms_verification import _send_sms
+
+URL = "/api/v1/settings/mashaweer"
+KEY = "ab" * 32
+HOST = "https://abcdefghijklmnopqrst.supabase.co"
+CODE = f"{HOST}|sb_publishable_test|{KEY}"
+SENT = "2026-12-23T10:00:00.123456+00:00"
+SMS = "notice: You have received EGP 410.00 via InstaPay"
+
+
+class FakeMashaweer:
+    """Mashaweer's side: what waits, the photos, and the answers it got."""
+
+    def __init__(self) -> None:
+        self.waiting: list[Transfer] = []
+        self.photos: dict[UUID, bytes] = {}
+        self.answers: list[tuple[UUID, str, str, str | None]] = []
+        self.says: str | None = None  # the state it keeps instead
+        self.refuses = False
+        self.unpaid = False
+
+    def __call__(self, link: mashaweer.Link) -> "FakeMashaweer":
+        assert (link.url, link.secret) == (HOST, KEY)
+        return self
+
+    def check(self) -> None:
+        if self.refuses:
+            raise KeyRefused
+        if self.unpaid:
+            raise NotInPlan
+
+    def transfers(self) -> list[Transfer]:
+        self.check()
+        given, self.waiting = self.waiting, []
+        return given
+
+    def photo(self, order_id: UUID) -> bytes:
+        return self.photos[order_id]
+
+    def answer(self, order_id: UUID, sent_at: str, state: str, amount) -> str:
+        found = None if amount is None else f"{amount:.2f}"
+        self.answers.append((order_id, sent_at, state, found))
+        return self.says or state
+
+    def send(self, name: str = "clean_instapay.png", order_id=None, sent_at=SENT):
+        order_id = order_id or uuid4()
+        self.waiting.append(Transfer(order_id, sent_at))
+        self.photos[order_id] = (FIXTURES / name).read_bytes()
+        return order_id
+
+
+@pytest.fixture
+def shop(monkeypatch) -> FakeMashaweer:
+    fake = FakeMashaweer()
+    monkeypatch.setattr(mashaweer, "Client", fake)
+    return fake
+
+
+async def _phones(client, auth_headers):
+    """The phone receipts come from, and the one that gets the bank's SMS."""
+    receipts, _ = await provision_photos(client, auth_headers, "receipts-phone")
+    bank, bundle = await provision(client, auth_headers, "bank-phone")
+    linked = await client.put(
+        f"/api/v1/devices/{receipts['id']}/sms-sources",
+        headers=auth_headers,
+        json={"sms_device_ids": [bank["id"]]},
+    )
+    assert linked.status_code == 200
+    return receipts, bank, bundle
+
+
+async def _linked(client, auth_headers):
+    receipts, _, bundle = await _phones(client, auth_headers)
+    saved = await client.put(URL, headers=auth_headers, json={"code": CODE})
+    assert saved.status_code == 200, saved.text
+    return receipts, bundle
+
+
+async def _sync(app):
+    await for_each_company(
+        app.state.database, lambda: sync(app.state.database, app.state.settings)
+    )
+
+
+async def _read(app, amount="410.00"):
+    """What the reader container does every minute."""
+    app.state.settings.receipt_evidence_enabled = True
+    async with app.state.database.session() as session:
+        await ProcessingService(
+            SqlUnitOfWork(session),
+            app.state.object_storage,
+            PillowImagePreprocessor(),
+            FakeOcr(),
+            InstaPayReceiptParser(),
+            evidence_extractor=EvidenceFixture(None, "fixture"),
+        ).process_pending()
+    await model_suggest(
+        app.state.database,
+        app.state.object_storage,
+        FakeReader({"amount": amount, "currency": "EGP"}),
+        10,
+    )
+    await _text(app)
+    await auto_confirm(app.state.database, app.state.object_storage, app.state.settings)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "",
+        "hello",
+        f"http://abcdefghijklmnopqrst.supabase.co|k|{KEY}",
+        f"https://example.com|k|{KEY}",
+        f"https://abcdefghijklmnopqrst.supabase.co.example.com|k|{KEY}",
+        f"https://user@abcdefghijklmnopqrst.supabase.co|k|{KEY}",
+        f"{HOST}:8443|k|{KEY}",
+        f"{HOST}/path|k|{KEY}",
+        f"{HOST}|k|short",
+        f"{HOST}|a b|{KEY}",
+        f"{HOST}|k\n|{KEY}",
+    ],
+)
+def test_only_a_code_from_mashaweer_is_taken(code):
+    with pytest.raises(BadCode):
+        parse_code(code)
+
+
+def test_the_code_survives_being_pasted_from_a_message():
+    assert parse_code(f"  {CODE}\n") == (HOST, "sb_publishable_test", KEY)
+
+
+async def test_an_admin_links_and_unlinks(client, auth_headers, app, shop):
+    none = {"linked": False, "device_id": None, "last_ok_at": None, "problem": None}
+    start = await client.get(URL, headers=auth_headers)
+    assert start.json() == none | {"devices": []}
+    # Without a phone that gets the bank's SMS, nothing can be matched.
+    early = await client.put(URL, headers=auth_headers, json={"code": CODE})
+    assert early.status_code == 409
+
+    receipts, bank, _ = await _phones(client, auth_headers)
+    bad = await client.put(URL, headers=auth_headers, json={"code": "nope"})
+    assert bad.status_code == 422
+    shop.refuses = True
+    refused = await client.put(URL, headers=auth_headers, json={"code": CODE})
+    assert refused.status_code == 409
+    assert (await client.get(URL, headers=auth_headers)).json()["linked"] is False
+    shop.refuses = False
+
+    saved = await client.put(URL, headers=auth_headers, json={"code": CODE})
+    assert saved.json() == none | {
+        "linked": True,
+        "device_id": receipts["id"],
+        "devices": [
+            {"id": receipts["id"], "name": receipts["name"]},
+            {"id": bank["id"], "name": bank["name"]},
+        ],
+    }
+    assert KEY not in saved.text
+    async with app.state.database.session() as session:
+        row = await get_setting(session, mashaweer.SETTING)
+        assert row is not None and KEY not in row.value
+
+    gone = await client.delete(URL, headers=auth_headers)
+    assert gone.json()["linked"] is False
+    shop.send()
+    await _sync(app)
+    assert shop.answers == [] and len(shop.waiting) == 1
+
+
+async def test_only_an_admin_sees_or_changes_the_link(client, assert_error):
+    assert_error(await client.get(URL), 401)
+    assert_error(await client.put(URL, json={"code": CODE}), 401)
+    assert_error(await client.delete(URL), 401)
+    trusted = {"action.email_settings": True, "page.email_settings": True}
+    for method in ("PUT", "DELETE"):
+        assert allowed(Role.ADMIN, method, URL, None)
+        assert not allowed(Role.REVIEWER, method, URL, trusted)
+
+
+async def test_a_bank_sms_confirms_the_order(client, auth_headers, app, shop):
+    receipts, bundle = await _linked(client, auth_headers)
+    order = shop.send()
+    await _sync(app)
+    assert shop.answers == [(order, SENT, "checking", None)]
+    await _read(app)
+    await _sync(app)
+    assert len(shop.answers) == 1  # no SMS yet, and nothing new to say
+
+    await _send_sms(client, bundle, SMS, _now())
+    await _read(app)
+    await _sync(app)
+    assert shop.answers[1:] == [(order, SENT, "confirmed", "410.00")]
+    await _sync(app)
+    assert len(shop.answers) == 2
+    listed = (await client.get("/api/v1/receipts", headers=auth_headers)).json()
+    assert [item["device_id"] for item in listed["items"]] == [receipts["id"]]
+    assert (await client.get(URL, headers=auth_headers)).json()["last_ok_at"]
+
+
+async def test_the_bank_phone_alone_is_enough(client, auth_headers, app, shop):
+    bank, bundle = await provision(client, auth_headers, "only-phone")
+    account = await client.post(
+        "/api/v1/bank-accounts",
+        headers=auth_headers,
+        json={"name": "CIB", "all_branches": True, "device_ids": [bank["id"]]},
+    )
+    assert account.status_code == 201, account.text
+    saved = await client.put(URL, headers=auth_headers, json={"code": CODE})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["device_id"] == bank["id"]
+    order = shop.send()
+    await _sync(app)
+    await _send_sms(client, bundle, SMS, _now())
+    await _read(app)
+    await _sync(app)
+    assert shop.answers == [
+        (order, SENT, "checking", None),
+        (order, SENT, "confirmed", "410.00"),
+    ]
+    async with app.state.database.session() as session:
+        assert await sms_phones_for(session, UUID(bank["id"])) == [UUID(bank["id"])]
+    # Unlinked, a phone never vouches for its own receipts, as before.
+    await client.delete(URL, headers=auth_headers)
+    async with app.state.database.session() as session:
+        assert await sms_phones_for(session, UUID(bank["id"])) == []
+        assert await sms_phones_by_device(session) == {}
+
+
+async def test_linking_another_phone_lets_the_first_go(client, auth_headers, app, shop):
+    receipts, bank, _ = await _phones(client, auth_headers)
+    for device in (bank, receipts):
+        saved = await client.put(
+            URL, headers=auth_headers, json={"code": CODE, "device_id": device["id"]}
+        )
+        assert saved.json()["device_id"] == device["id"]
+    async with app.state.database.session() as session:
+        assert await sms_phones_for(session, UUID(bank["id"])) == []
+
+
+async def test_photos_are_asked_for_every_few_seconds(client, auth_headers, app, shop):
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        shop.send(f"{['clean_instapay', 'malformed_reference'][len(waits) - 1]}.png")
+
+    async def follow() -> None:
+        await mashaweer.follow(
+            app.state.database, app.state.settings, passes=3, wait=wait
+        )
+
+    await follow()
+    assert waits == []  # no company is linked: nothing to wait for
+    await _linked(client, auth_headers)
+    await follow()
+    assert waits == [mashaweer.EVERY_SECONDS] * 2
+    assert [answer[2] for answer in shop.answers] == ["checking"] * 2
+
+
+async def test_no_sms_is_said_once_and_a_late_one_still_confirms(
+    client, auth_headers, app, shop
+):
+    _, bundle = await _linked(client, auth_headers)
+    order = shop.send()
+    await _sync(app)
+    await _read(app)
+    async with app.state.database.session() as session:
+        await session.execute(
+            update(MashaweerTransferRow).values(
+                created_at=datetime.now(UTC) - timedelta(minutes=31)
+            )
+        )
+        await session.commit()
+    await _sync(app)
+    await _sync(app)
+    assert shop.answers[1:] == [(order, SENT, "no_sms", None)]
+    await _send_sms(client, bundle, SMS, _now())
+    await _read(app)
+    await _sync(app)
+    assert shop.answers[2:] == [(order, SENT, "confirmed", "410.00")]
+
+
+async def test_one_photo_cannot_pay_for_two_orders(client, auth_headers, app, shop):
+    _, bundle = await _linked(client, auth_headers)
+    await _send_sms(client, bundle, SMS, _now())
+    first = shop.send()
+    await _sync(app)
+    second = shop.send()
+    await _sync(app)
+    assert shop.answers[1:] == [(second, SENT, "duplicate", None)]
+    # Asked again about both, each keeps its answer.
+    shop.send(order_id=first)
+    shop.send(order_id=second)
+    await _sync(app)
+    assert [answer[2] for answer in shop.answers[2:]] == ["checking", "duplicate"]
+    await _read(app)
+    await _sync(app)
+    assert shop.answers[4:] == [(first, SENT, "confirmed", "410.00")]
+
+
+async def test_the_same_order_asked_about_again_is_not_a_copy(
+    client, auth_headers, app, shop
+):
+    await _linked(client, auth_headers)
+    order = shop.send()
+    await _sync(app)
+    # The answer was lost, or the courier sent the same photo once more.
+    shop.send(order_id=order)
+    await _sync(app)
+    shop.send(order_id=order, sent_at="2026-12-23T10:05:00+00:00")
+    await _sync(app)
+    assert [answer[2] for answer in shop.answers] == ["checking"] * 3
+    async with app.state.database.session() as session:
+        times = (await session.scalars(select(MashaweerTransferRow.sent_at))).all()
+    assert times == ["2026-12-23T10:05:00+00:00"]
+
+
+async def test_the_shop_already_answered(client, auth_headers, app, shop):
+    _, bundle = await _linked(client, auth_headers)
+    await _send_sms(client, bundle, SMS, _now())
+    shop.send()
+    shop.says = "refused"
+    await _sync(app)
+    await _read(app)
+    await _sync(app)
+    assert [answer[2] for answer in shop.answers] == ["checking"]
+
+
+async def test_a_file_that_is_no_photo_is_left_to_the_shop(
+    client, auth_headers, app, shop
+):
+    await _linked(client, auth_headers)
+    order = shop.send()
+    shop.photos[order] = b"not an image"
+    await _sync(app)
+    await _sync(app)
+    assert shop.answers == [(order, SENT, "no_sms", None)]
+
+
+async def test_a_key_that_stopped_working_is_shown(client, auth_headers, app, shop):
+    await _linked(client, auth_headers)
+    shop.refuses = True
+    await _sync(app)
+    seen = (await client.get(URL, headers=auth_headers)).json()
+    assert seen["linked"] is True and seen["problem"] == "key"
+    shop.refuses = False
+    await _sync(app)
+    assert (await client.get(URL, headers=auth_headers)).json()["problem"] is None
+
+
+async def test_a_subscription_without_relay_is_shown(client, auth_headers, app, shop):
+    await _phones(client, auth_headers)
+    shop.unpaid = True
+    refused = await client.put(URL, headers=auth_headers, json={"code": CODE})
+    assert refused.status_code == 402
+    assert (await client.get(URL, headers=auth_headers)).json()["linked"] is False
+    shop.unpaid = False
+    saved = await client.put(URL, headers=auth_headers, json={"code": CODE})
+    assert saved.status_code == 200, saved.text
+    shop.unpaid = True
+    await _sync(app)
+    seen = (await client.get(URL, headers=auth_headers)).json()
+    assert seen["linked"] is True and seen["problem"] == "plan"
+    shop.unpaid = False
+    await _sync(app)
+    assert (await client.get(URL, headers=auth_headers)).json()["problem"] is None

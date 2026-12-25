@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/v1/signup-requests",
+      "destination": "https://relay-ahmed.duckdns.org/api/v1/signup-requests"
+    }
+  ]
+}
