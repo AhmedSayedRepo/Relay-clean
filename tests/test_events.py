@@ -453,3 +453,49 @@ async def test_one_sms_caught_live_and_from_the_inbox_is_stored_once(
         json={"events": [second, third]},
     )
     assert [r["status"] for r in both.json()["results"]] == ["accepted", "accepted"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caught_up_first", [True, False])
+@pytest.mark.parametrize(
+    ("text", "apart", "second"),
+    [
+        # A long SMS comes in parts, each with its own time: the live copy has
+        # the first part's, the inbox copy can have a later one's.
+        ("notice " + "a" * 160, 1, "duplicate"),
+        ("notice تم " + "ا" * 70, 1, "duplicate"),
+        # A short SMS has one time, so another time is another SMS.
+        ("notice short", 1, "accepted"),
+        ("notice " + "a" * 160, 30, "accepted"),
+    ],
+)
+async def test_a_long_sms_from_the_inbox_a_second_apart_is_the_same_one(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    caught_up_first: bool,
+    text: str,
+    apart: int,
+    second: str,
+) -> None:
+    from uuid import NAMESPACE_URL, uuid3
+
+    _, bundle = await provision(client, auth_headers, f"phone-{uuid4()}")
+    at = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
+    live = event(bundle["installation_id"], body=text)
+    inbox = event(
+        bundle["installation_id"],
+        body=text,
+        event_id=str(uuid3(NAMESPACE_URL, "sms-parts")),
+    )
+    live["occurred_at"] = at.isoformat().replace("+00:00", "Z")
+    later = at + timedelta(seconds=apart)
+    inbox["occurred_at"] = later.isoformat().replace("+00:00", "Z")
+    statuses = []
+    for item in [inbox, live] if caught_up_first else [live, inbox]:
+        sent = await client.post(
+            "/api/v1/device/events/batch",
+            headers=headers(bundle),
+            json={"events": [item]},
+        )
+        statuses.append(sent.json()["results"][0]["status"])
+    assert statuses == ["accepted", second]

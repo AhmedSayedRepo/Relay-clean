@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import cast
 from uuid import UUID
 
@@ -13,6 +13,14 @@ from relay.domain.events import RawEvent
 from relay.infrastructure.agent_models import ConfigurationRow
 from relay.infrastructure.datetime_utils import aware
 from relay.infrastructure.event_models import RawEventRow
+
+# How far apart the parts of one long SMS are stamped (always 1 s so far).
+PARTS_APART = timedelta(seconds=2)
+
+
+def in_parts(body: str) -> bool:
+    """Longer than one SMS holds: 160 characters, or 70 with Arabic."""
+    return len(body) > (160 if body.isascii() else 70)
 
 
 def to_event(row: RawEventRow) -> RawEvent:
@@ -141,20 +149,33 @@ class SqlEventRepository:
         this phone, e.g. from before the app was reinstalled and caught up its
         inbox. Only this phone's: another phone's SMS neither hides nor
         reveals one. ``caught_up_only`` looks only at SMS read from the inbox
-        (event ids of UUID version 3)."""
+        (event ids of UUID version 3).
+
+        A long SMS comes in parts, each stamped with its own time. The live
+        copy has the earliest and the inbox copy another part's, so one read
+        from the inbox and one caught live match up to PARTS_APART."""
+        apart = PARTS_APART if in_parts(body) else timedelta(0)
         rows = await self.session.execute(
-            select(RawEventRow.payload, RawEventRow.event_id).where(
+            select(
+                RawEventRow.payload, RawEventRow.event_id, RawEventRow.occurred_at
+            ).where(
                 RawEventRow.collector == "sms",
                 RawEventRow.device_id == device_id,
-                RawEventRow.occurred_at == occurred_at,
+                RawEventRow.occurred_at >= occurred_at - apart,
+                RawEventRow.occurred_at <= occurred_at + apart,
             )
         )
         return any(
             isinstance(payload, dict)
             and payload.get("sender") == sender
             and payload.get("body") == body
-            and (not caught_up_only or event_id.version == 3)
-            for payload, event_id in rows.all()
+            and (
+                event_id.version == 3
+                if caught_up_only
+                # Two inbox copies carry the same time when they are one SMS.
+                else event_id.version != 3 or aware(at) == occurred_at
+            )
+            for payload, event_id, at in rows.all()
         )
 
     async def by_identity(
