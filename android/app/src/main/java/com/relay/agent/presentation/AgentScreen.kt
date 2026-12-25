@@ -2,7 +2,10 @@
 
 package com.relay.agent.presentation
 
-import android.text.format.DateUtils
+import android.icu.text.RelativeDateTimeFormatter
+import android.icu.text.RelativeDateTimeFormatter.Direction
+import android.icu.text.RelativeDateTimeFormatter.RelativeUnit
+import android.icu.util.ULocale
 import android.text.format.Formatter
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
@@ -35,10 +38,12 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -84,6 +89,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -103,10 +109,12 @@ import com.relay.agent.domain.EnrollmentState
 import com.relay.agent.domain.ImageFolder
 import com.relay.agent.presentation.theme.LocalCompanyLook
 import com.relay.agent.presentation.theme.LocalRelayColors
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.Locale
 
 /** Everything the screen can ask for; the activity wires these to Android and the view model. */
 data class AgentActions(
@@ -198,14 +206,24 @@ private val knownMessages = mapOf(
     "Enrollment is required. Contact your administrator." to R.string.msg_enrollment_required
 )
 
-private fun relative(value: String?, now: Instant): String? = value?.let {
-    runCatching {
-        DateUtils.getRelativeTimeSpanString(
-            Instant.parse(it).toEpochMilli(),
-            now.toEpochMilli(),
-            DateUtils.MINUTE_IN_MILLIS
-        ).toString()
-    }.getOrDefault(it)
+@Composable
+private fun relative(value: String?, now: Instant): String? {
+    val locale = LocalConfiguration.current.locales[0]
+    return value?.let {
+        runCatching { timeAgo(Instant.parse(it), now, locale) }.getOrDefault(it)
+    }
+}
+
+/** "3 minutes ago" in the app's language: DateUtils would use the phone's. */
+private fun timeAgo(then: Instant, now: Instant, locale: Locale): String {
+    val minutes = Duration.between(then, now).toMinutes().coerceAtLeast(0)
+    val (amount, unit) = when {
+        minutes < 60 -> minutes to RelativeUnit.MINUTES
+        minutes < 60 * 24 -> minutes / 60 to RelativeUnit.HOURS
+        else -> minutes / (60 * 24) to RelativeUnit.DAYS
+    }
+    return RelativeDateTimeFormatter.getInstance(ULocale.forLocale(locale))
+        .format(amount.toDouble(), Direction.LAST, unit)
 }
 
 private fun absolute(value: String?): String? = value?.let {
@@ -325,6 +343,14 @@ fun AgentContent(
                     Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
                 }
             }
+            // Edge to edge: scrolled content must not show through behind the
+            // status bar's clock and icons.
+            Spacer(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                    .background(LocalRelayColors.current.header)
+            )
             AnimatedVisibility(
                 visible = pinned,
                 enter = slideInVertically { -it } + fadeIn(),
@@ -671,10 +697,14 @@ private fun Collectors(status: AgentStatus, actions: AgentActions, now: Instant)
                                 Text(stringResource(R.string.allow_sms_access))
                             }
                         } else if (sms == Blocker.NONE) {
-                            OutlinedButton(onClick = actions.catchUpSms) {
-                                Text(stringResource(R.string.catch_up_sms))
+                            // Stacked: beside the button, the InstaPay line was
+                            // left a few letters wide.
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = actions.catchUpSms) {
+                                    Text(stringResource(R.string.catch_up_sms))
+                                }
+                                InstaPayAccess(actions.allowInstaPay)
                             }
-                            InstaPayAccess(actions.allowInstaPay)
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
