@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.relay.agent.R
 import com.relay.agent.data.InstaPayNotificationListener
 import com.relay.agent.domain.AgentStatus
@@ -132,11 +133,15 @@ class AgentScreenScreenshotTest {
                 )
             }
         }
-        compose.onNodeWithText("Discard waiting images", useUnmergedTree = true).performClick()
+        compose.onNodeWithText("Discard waiting images", useUnmergedTree = true)
+            .performScrollTo()
+            .performClick()
         compose.onNodeWithText("Discard 3 waiting images?", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("Cancel", useUnmergedTree = true).performClick()
         assertEquals(0, discarded)
-        compose.onNodeWithText("Discard waiting images", useUnmergedTree = true).performClick()
+        compose.onNodeWithText("Discard waiting images", useUnmergedTree = true)
+            .performScrollTo()
+            .performClick()
         compose.onNodeWithText("Discard", useUnmergedTree = true).performClick()
         assertEquals(1, discarded)
     }
