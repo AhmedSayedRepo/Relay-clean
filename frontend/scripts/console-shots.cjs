@@ -19,7 +19,7 @@ const dashboard = { date_from: "2026-10-23", date_to: "2026-10-29", final_transa
 function api(url, method) {
   const p = new URL(url).pathname.replace("/api/v1", "");
   if (p === "/auth/recovery-options") return { email_reset: true };
-  if (p === "/auth/login") return { access_token: "t", token_type: "bearer", expires_in: 900 };
+  if (p === "/auth/login") return { access_token: "x." + Buffer.from(JSON.stringify({ iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 900 })).toString("base64url") + ".x", token_type: "bearer", expires_in: 900 };
   if (p === "/auth/recovery-code") return { email: "owner@example.com" };
   if (p === "/auth/me") return { id: "u1", email: "owner@example.com", is_active: true, created_at: iso(-9000) };
   if (p === "/auth/recovery-codes") return method === "POST" ? { codes: ["K7QF-2MXH-9RTD", "PW4N-ZC8B-3JYE", "HG6V-TA2S-WQ5M", "B9RE-XK3P-7NDF", "MZ2C-Y8WH-4TGA", "QD5J-N7VB-2KXR", "T3HW-6PZM-9ECS", "XA8K-4RFQ-7YBN", "E2NT-M9GD-5HWV", "VR7Y-3CJK-8QPZ"] } : { remaining: 3 };
