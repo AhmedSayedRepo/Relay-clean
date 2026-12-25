@@ -25,7 +25,7 @@ function api(url, method) {
   if (p === "/auth/recovery-codes") return method === "POST" ? { codes: ["K7QF-2MXH-9RTD", "PW4N-ZC8B-3JYE", "HG6V-TA2S-WQ5M", "B9RE-XK3P-7NDF", "MZ2C-Y8WH-4TGA", "QD5J-N7VB-2KXR", "T3HW-6PZM-9ECS", "XA8K-4RFQ-7YBN", "E2NT-M9GD-5HWV", "VR7Y-3CJK-8QPZ"] } : { remaining: 3 };
   if (p.endsWith("/enrollment-challenges")) return { challenge_id: "6b0f3c2e-9a41-4d7e-8a51-0c1d2e3f4a5b", challenge: "6b0f3c2e-9a41-4d7e-8a51-0c1d2e3f4a5b.Xr4kP2mQ9vT7nB1yW8sD3fH6jL0cZ5aE2gU", device_id: "d1", expires_at: iso(9.6) };
   if (p.startsWith("/operations/devices")) return devices;
-  if (p.startsWith("/dashboard")) return dashboard;
+  if (p.startsWith("/dashboard")) return { transactions_by_device: [], ...dashboard };
   if (p.includes("training-consent")) return { device_id: "d1", enabled: false };
   if (p.includes("sms-sources")) return { device_id: "d1", sms_device_ids: ["d2"], direction: "IN" };
   return { items: [], total: 0, limit: 25, offset: 0 };
@@ -50,7 +50,7 @@ function api(url, method) {
     });
     await page.goto("http://relay.test/operator/" + hash);
     await page.waitForLoadState("networkidle");
-    await steps(page);
+    try { await steps(page); } catch (e) { errors.push(String(e).slice(0, 120)); }
     await page.waitForTimeout(250);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     await page.screenshot({ path: path.join(out, name + ".png"), fullPage: true });
