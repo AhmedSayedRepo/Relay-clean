@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,8 +60,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -115,7 +114,6 @@ import com.relay.agent.presentation.theme.GlassCard
 import com.relay.agent.presentation.theme.LocalCompanyLook
 import com.relay.agent.presentation.theme.LocalGlass
 import com.relay.agent.presentation.theme.LocalRelayColors
-import com.relay.agent.presentation.theme.glassButton
 import com.relay.agent.presentation.theme.glassPage
 import java.time.Duration
 import java.time.Instant
@@ -272,35 +270,13 @@ fun AgentContent(
     val glass = LocalGlass.current
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
-        floatingActionButton = {
+        bottomBar = {
+            // A bar of its own: a floating button covered the text under it.
             if (enrolled) {
-                ExtendedFloatingActionButton(
-                    onClick = { if (!syncing) actions.sync() },
-                    modifier = Modifier.glassButton(
-                        glass,
-                        FloatingActionButtonDefaults.extendedFabShape
-                    ),
-                    containerColor = Color.Transparent,
-                    contentColor = glass.onButton,
-                    elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
-                    icon = {
-                        if (syncing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = glass.onButton
-                            )
-                        } else {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
-                        }
-                    },
-                    text = {
-                        Text(stringResource(if (syncing) R.string.syncing else R.string.sync_now))
-                    }
-                )
+                SyncBar(syncing) { if (!syncing) actions.sync() }
             }
         },
-        // FAB and snackbar sit above the navigation bar; content scrolls edge to edge.
+        // The snackbar sits above the navigation bar; content scrolls edge to edge.
         contentWindowInsets = WindowInsets.navigationBars
     ) { padding ->
         val scroll = rememberScrollState()
@@ -312,8 +288,12 @@ fun AgentContent(
             onRefresh = { if (enrolled && !syncing) actions.sync() },
             modifier = Modifier
                 .fillMaxSize()
-                // Only the (zero) top inset applies; the bottom inset is a spacer below.
-                .padding(top = padding.calculateTopPadding())
+                // Content ends above the sync bar. Without it, only the (zero) top
+                // inset applies; the bottom inset is a spacer below.
+                .padding(
+                    top = padding.calculateTopPadding(),
+                    bottom = if (enrolled) padding.calculateBottomPadding() else 0.dp
+                )
                 .glassPage(glass)
         ) {
             Column(
@@ -352,9 +332,11 @@ fun AgentContent(
                             actions.scanCode
                         )
                     }
-                    // Keeps the last row clear of the floating button and the gesture bar.
-                    Spacer(Modifier.height(if (enrolled) 88.dp else 0.dp))
-                    Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                    // Keeps the last row clear of the gesture bar; the sync bar does
+                    // that itself.
+                    if (!enrolled) {
+                        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                    }
                 }
             }
             // Edge to edge: scrolled content must not show through behind the
@@ -574,6 +556,33 @@ private fun syncLine(status: AgentStatus, now: Instant): String = when (status.c
             ?: stringResource(R.string.never_synced)
 }
 
+/** Sync now, fixed under the list so it never covers what is being read. */
+@Composable
+private fun SyncBar(syncing: Boolean, sync: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
+        GlassButton(
+            onClick = sync,
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .heightIn(min = 52.dp)
+        ) {
+            if (syncing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = LocalContentColor.current
+                )
+            } else {
+                Icon(Icons.Filled.Refresh, contentDescription = null)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(if (syncing) R.string.syncing else R.string.sync_now))
+        }
+    }
+}
+
 /** InstaPay notifications as a second source: on, or a button to allow it. */
 @Composable
 private fun InstaPayAccess(allow: () -> Unit) {
@@ -590,7 +599,7 @@ private fun InstaPayAccess(allow: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     } else {
-        OutlinedButton(onClick = allow) {
+        GlassButton(onClick = allow, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.instapay_allow))
         }
     }
@@ -707,7 +716,10 @@ private fun Collectors(status: AgentStatus, actions: AgentActions, now: Instant)
                             // Stacked: beside the button, the InstaPay line was
                             // left a few letters wide.
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = actions.catchUpSms) {
+                                GlassButton(
+                                    onClick = actions.catchUpSms,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Text(stringResource(R.string.catch_up_sms))
                                 }
                                 InstaPayAccess(actions.allowInstaPay)
