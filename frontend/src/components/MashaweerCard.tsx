@@ -29,12 +29,14 @@ export function MashaweerCard({ token, fees = false }: { token: string; fees?: b
   const state = data.problem ? c.problems[data.problem] : data.last_ok_at ? c.working + " " + new Date(data.last_ok_at).toLocaleString(locale === "ar" ? "ar-EG" : "en-GB", { timeZone: "Africa/Cairo", dateStyle: "medium", timeStyle: "short" }) : c.waiting;
   return <form className="panel form-panel" onSubmit={submit}><h2>{fees ? c.feesTitle : c.title}</h2><p className="hint">{fees ? c.feesHint : c.hint}</p>
     {data.linked && <p className={"status" + (data.problem ? " error" : "")}>{state}</p>}
-    {phones.length === 0 ? <p className="hint">{c.noPhone}</p> : <>
+    {phones.length === 0 ? <p className="hint">{c.noPhone}</p> : <details>
+      {/* Mashaweer links by itself now; a code is what its older versions show. */}
+      <summary>{c.oldCode}</summary>
       {phones.length > 1 && <label>{c.phone}<select value={chosen} required disabled={busy} onChange={(event) => setPhone(event.target.value)}>{phones.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
       <label>{data.linked ? c.newCode : c.code}<input type="password" dir="ltr" autoComplete="off" value={code} maxLength={1000} required disabled={busy} onChange={(event) => setCode(event.target.value)} /></label>
-    </>}
-    <div className="form-actions">{phones.length > 0 && <button type="submit" disabled={busy || !code.trim() || !chosen}>{c.save}</button>}
-    {data.linked && <button type="button" className="quiet-button" disabled={busy} onClick={() => void send("DELETE", undefined, c.removed)}>{c.remove}</button>}</div>
+      <div className="form-actions"><button type="submit" disabled={busy || !code.trim() || !chosen}>{c.save}</button></div>
+    </details>}
+    {data.linked && <div className="form-actions"><button type="button" className="quiet-button" disabled={busy} onClick={() => void send("DELETE", undefined, c.removed)}>{c.remove}</button></div>}
     {notice && <p className={"status" + (notice.error ? " error" : "")} role={notice.error ? "alert" : "status"}>{notice.text}</p>}
   </form>;
 }

@@ -147,6 +147,7 @@ a:hover { color: var(--accent); }
 @keyframes ra-ring { 0%, 38% { transform: scale(1); stroke: rgba(255,255,255,.14); } 50%, 70% { transform: scale(1.08); stroke: var(--signal); } 85%, 100% { transform: scale(1); stroke: rgba(255,255,255,.14); } }
 .relay-art g { transform-box: fill-box; transform-origin: center; }
 .form-panel { display: grid; gap: .9rem; align-content: start; }.form-panel label { display: grid; gap: .35rem; }.form-panel .badge { justify-self: start; }
+.form-panel summary { cursor: pointer; color: var(--ink-soft); font-size: .88rem; }.form-panel details > :not(summary) { margin-block-start: .9rem; }
 .form-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
 .steps { margin: 0 0 1rem; padding-inline-start: 1.25rem; line-height: 1.7; }
 @media (max-height: 520px) { .rail-art { display: none; } }

@@ -6,8 +6,11 @@ photo, puts it through the same reading and bank SMS matching as any receipt
 of the company, and tells Mashaweer what the bank SMS says. Only a matched
 incoming SMS confirms; a photo alone never does.
 
-The shop's owner makes a code in Mashaweer and an admin pastes it in Settings.
-It is stored encrypted, per company, and never sent back to the browser.
+The link is made from Mashaweer: its app opens Relay (or shows a QR code) with
+a ticket that works once, and on the admin's yes Relay trades it for the key
+(``pairing_info``, ``claim_pairing``). A code made by an older Mashaweer can
+still be pasted in Settings. Either way the key is stored encrypted, per
+company, and never sent to the browser.
 
 A company can hold a second link, to Mashaweer's own admin: couriers and shops
 pay Mashaweer's fees by transfer, and the same is done for those. A fee is the
@@ -87,6 +90,8 @@ FINAL = ("confirmed", "refused", "mismatch", "duplicate")
 _CODE = re.compile(
     r"(https://[a-z0-9]{20}\.supabase\.co)\|([A-Za-z0-9._-]{1,500})\|([0-9a-f]{64})"
 )
+# A key or a ticket.
+_SECRET = re.compile(r"[0-9a-f]{64}")
 
 
 class BadCode(ValueError):
@@ -104,6 +109,10 @@ class NotInPlan(Exception):
 
 class NotThere(Exception):
     """The order or its photo is gone from Mashaweer."""
+
+
+class TicketExpired(Exception):
+    """The ticket was used, or its ten minutes passed."""
 
 
 class MashaweerTransferRow(TenantScoped, Base):
@@ -141,6 +150,14 @@ class Transfer:
     sent_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class Pairing:
+    """Whose ticket it is: Mashaweer's admin, or one of its shops."""
+
+    admin: bool
+    shop_name: str | None
+
+
 def parse_code(code: str) -> tuple[str, str, str]:
     """(address, public key, the shop's key) of a code made in Mashaweer."""
     match = _CODE.fullmatch(code.strip())
@@ -154,41 +171,67 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _send(request: urllib.request.Request, most: int) -> bytes:
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+            data: bytes = response.read(most + 1)
+    except urllib.error.HTTPError as error:
+        text = error.read(4000).decode("utf-8", "replace")
+        if "not_a_relay" in text:
+            raise KeyRefused from None
+        if "relay_not_in_plan" in text:
+            raise NotInPlan from None
+        if "pairing_expired" in text:
+            raise TicketExpired from None
+        if error.code == 404 or "order_not_found" in text:
+            raise NotThere from None
+        raise
+    if len(data) > most:
+        raise ValueError("Mashaweer's answer is too large.")
+    return data
+
+
+def _rpc(url: str, public_key: str, name: str, body: dict[str, Any]) -> Any:
+    request = urllib.request.Request(  # noqa: S310 - https only, see _CODE
+        f"{url}/rest/v1/rpc/{name}",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "apikey": public_key},
+        method="POST",
+    )
+    return json.loads(_send(request, 100_000).decode("utf-8"))
+
+
+def pairing_info(url: str, public_key: str, ticket: str) -> Pairing:
+    """Whose ticket it is. Asking does not use it up. Blocks."""
+    rows = _rpc(url, public_key, "relay_pairing_info", {"p_token": ticket})
+    if not rows:
+        raise TicketExpired
+    name = rows[0].get("shop_name")
+    return Pairing(bool(rows[0]["admin"]), None if name is None else str(name)[:120])
+
+
+def claim_pairing(url: str, public_key: str, ticket: str) -> str:
+    """Use the ticket up for a new key, which ends the one before. Blocks."""
+    key = _rpc(url, public_key, "relay_claim_pairing", {"p_token": ticket})
+    if not isinstance(key, str) or _SECRET.fullmatch(key) is None:
+        raise ValueError("Mashaweer did not give a key.")
+    return key
+
+
 class Client:
     """Mashaweer's three calls. They block: use asyncio.to_thread."""
 
     def __init__(self, link: Link) -> None:
         self.link = link
-        self.opener = urllib.request.build_opener(_NoRedirect)
-
-    def _send(self, request: urllib.request.Request, most: int) -> bytes:
-        try:
-            with self.opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-                data: bytes = response.read(most + 1)
-        except urllib.error.HTTPError as error:
-            text = error.read(4000).decode("utf-8", "replace")
-            if "not_a_relay" in text:
-                raise KeyRefused from None
-            if "relay_not_in_plan" in text:
-                raise NotInPlan from None
-            if error.code == 404 or "order_not_found" in text:
-                raise NotThere from None
-            raise
-        if len(data) > most:
-            raise ValueError("Mashaweer's answer is too large.")
-        return data
 
     def _call(self, name: str, body: dict[str, Any]) -> Any:
-        request = urllib.request.Request(  # noqa: S310 - https only, see _CODE
-            f"{self.link.url}/rest/v1/rpc/{name}",
-            data=json.dumps({"p_key": self.link.secret} | body).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "apikey": self.link.public_key,
-            },
-            method="POST",
+        return _rpc(
+            self.link.url,
+            self.link.public_key,
+            name,
+            {"p_key": self.link.secret} | body,
         )
-        return json.loads(self._send(request, 100_000).decode("utf-8"))
 
     def check(self) -> None:
         """Ask about an order that cannot exist: a good key is told so."""
@@ -211,7 +254,7 @@ class Client:
                 "x-relay-key": self.link.secret,
             },
         )
-        return self._send(request, MAX_IMAGE_BYTES)
+        return _send(request, MAX_IMAGE_BYTES)
 
     def answer(
         self, order_id: UUID, sent_at: str, state: str, amount: Decimal | None

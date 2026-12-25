@@ -64,7 +64,7 @@ describe("the Mashaweer link", () => {
     expect(await screen.findByText(/no longer accepts this code/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("New code (replaces the saved one)"), { target: { value: "code" } });
     fireEvent.click(screen.getByRole("button", { name: "Link" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Mashaweer refused the code. Make a new one there.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Mashaweer refused the code. Link again from the Mashaweer app.");
   });
 
   it("says when the shop's subscription there is without Relay", async () => {

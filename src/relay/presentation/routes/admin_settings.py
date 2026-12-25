@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from relay.application.account_recovery_ports import OutgoingEmail
-from relay.application.errors import Conflict
+from relay.application.errors import Conflict, Forbidden
 from relay.infrastructure import mashaweer
 from relay.infrastructure.config import Settings
 from relay.infrastructure.email_settings import (
@@ -29,6 +29,8 @@ from relay.infrastructure.email_settings import (
     shift_close,
 )
 from relay.infrastructure.mailer import SmtpMailer
+from relay.infrastructure.models import UserRow
+from relay.infrastructure.platform import is_platform_owner
 from relay.infrastructure.repositories import SqlUnitOfWork
 from relay.presentation.dependencies import (
     AuthenticatedUser,
@@ -387,6 +389,108 @@ async def _unlink_mashaweer(request: Request, uow: Uow, fees: bool) -> Mashaweer
     await mashaweer.remove_link(uow.session, settings, fees)
     await uow.commit()
     return await _mashaweer(request, uow, fees)
+
+
+class MashaweerPairRequest(InputModel):
+    # From the address Mashaweer opened Relay with.
+    url: str = Field(max_length=100)
+    public_key: str = Field(pattern=r"^[A-Za-z0-9._-]{1,500}$")
+    ticket: SecretStr = Field(max_length=64)
+    device_id: UUID | None = None
+
+
+class MashaweerPairing(BaseModel):
+    # True: Mashaweer's admin asks, for the fees; else one of its shops.
+    admin: bool
+    shop_name: str | None
+    # A link stands there already, and this one takes its place.
+    linked: bool
+    device_id: UUID | None
+    devices: list[MashaweerPhone]
+
+
+async def _asked(
+    body: MashaweerPairRequest, request: Request, uow: Uow, user: AuthenticatedUser
+) -> tuple[str, mashaweer.Pairing]:
+    """(address, whose ticket) of a link request this person may answer."""
+    settings = cast(Settings, request.app.state.settings)
+    url = body.url.rstrip("/")
+    if url not in settings.mashaweer_urls:
+        raise HTTPException(422, "This link is not from Mashaweer.")
+    try:
+        asked = await asyncio.to_thread(
+            mashaweer.pairing_info,
+            url,
+            body.public_key,
+            body.ticket.get_secret_value(),
+        )
+    except mashaweer.TicketExpired:
+        raise HTTPException(410, "The link request expired.") from None
+    except (OSError, ValueError, KeyError, mashaweer.NotThere):
+        raise HTTPException(504, "Could not reach Mashaweer. Try again.") from None
+    if asked.admin and not is_platform_owner(await uow.session.get(UserRow, user.id)):
+        raise Forbidden("Only the platform owner links Mashaweer's admin.")
+    return url, asked
+
+
+async def _pairing(
+    request: Request, uow: Uow, asked: mashaweer.Pairing
+) -> MashaweerPairing:
+    now = await _mashaweer(request, uow, asked.admin)
+    return MashaweerPairing(
+        admin=asked.admin,
+        shop_name=asked.shop_name,
+        linked=now.linked,
+        device_id=now.device_id,
+        devices=now.devices,
+    )
+
+
+@router.post("/mashaweer-pair/info", response_model=MashaweerPairing)
+async def mashaweer_pair_info(
+    body: MashaweerPairRequest,
+    request: Request,
+    uow: Uow,
+    user: AuthenticatedUser,
+) -> MashaweerPairing:
+    _, asked = await _asked(body, request, uow, user)
+    return await _pairing(request, uow, asked)
+
+
+@router.post("/mashaweer-pair", response_model=MashaweerPairing)
+async def mashaweer_pair(
+    body: MashaweerPairRequest,
+    request: Request,
+    uow: Uow,
+    user: AuthenticatedUser,
+) -> MashaweerPairing:
+    url, asked = await _asked(body, request, uow, user)
+    # The phone first: the ticket is used up only when the link can be saved.
+    phones = [device_id for device_id, _ in await mashaweer.receipt_phones(uow.session)]
+    device_id = body.device_id or (phones[0] if phones else None)
+    if device_id is None or device_id not in phones:
+        raise Conflict("First add the bank SMS phone, in Accounts.")
+    try:
+        key = await asyncio.to_thread(
+            mashaweer.claim_pairing,
+            url,
+            body.public_key,
+            body.ticket.get_secret_value(),
+        )
+    except mashaweer.TicketExpired:
+        raise HTTPException(410, "The link request expired.") from None
+    except mashaweer.NotInPlan:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="The shop's subscription in Mashaweer is without Relay.",
+        ) from None
+    except (OSError, ValueError, mashaweer.NotThere):
+        raise HTTPException(504, "Could not reach Mashaweer. Try again.") from None
+    link = mashaweer.Link(url, body.public_key, key, device_id)
+    settings = cast(Settings, request.app.state.settings)
+    await mashaweer.save_link(uow.session, settings, link, user.id, asked.admin)
+    await uow.commit()
+    return await _pairing(request, uow, asked)
 
 
 @router.get("/mashaweer", response_model=MashaweerLink)
