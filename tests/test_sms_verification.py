@@ -267,6 +267,76 @@ def test_no_ending_hides_an_incoming_transfer(body):
             assert parsed is not None and parsed.amount == Decimal("500.00")
 
 
+# InstaPay's own notifications: made-up examples of money out and money in.
+NOTICES_OUT = (
+    "You sent 750.00 EGP to Ahmed",
+    "You have sent EGP 750.00 to sample@example.com",
+    "You have successfully sent 750.00 EGP to Ahmed",
+    "You have successfully transferred 750.00 EGP to Ahmed",
+    "Your transfer of 750.00 EGP to Ahmed was successful",
+    "Transfer of 750.00 EGP to Ahmed is successful",
+    "Transfer successful: 750.00 EGP to Ahmed",
+    "Your transaction of 750.00 EGP to Ahmed was successful",
+    "750.00 EGP has been debited from your account",
+    "750.00 EGP transferred from your account to Ahmed",
+    "Money sent: 750.00 EGP to sample@example.com",
+    "Payment of 750.00 EGP to Vodafone completed",
+    "Ahmed received 750.00 EGP from you",
+    "Ahmed has received your transfer of 750.00 EGP",
+    "تم إرسال 750.00 جنيه إلى أحمد",
+    "تم تحويل 750.00 جنيه إلى أحمد",
+    "تم تحويل 750.00 جنيه من حسابك إلى أحمد",
+    "تم تحويل مبلغ 750 جنيه بنجاح إلى أحمد",
+    "لقد قمت بتحويل 750.00 جنيه إلى أحمد",
+    "لقد أرسلت 750.00 جنيه إلى أحمد",
+    "تحويلك بمبلغ 750.00 جنيه إلى أحمد تم بنجاح",
+    "تمت عملية التحويل بنجاح 750.00 جنيه إلى أحمد",
+    "تم خصم 750.00 جنيه من حسابك",
+    "استلم أحمد 750.00 جنيه منك",
+    "حولت 750 جنيه لأحمد",
+    "تم إرسال 500 جنيه إلى أحمد. شكرا لك",
+)
+NOTICES_IN = (
+    "You have received 820.00 EGP from wqzrk@instapay",
+    "You have received EGP 820.00 from Ahmed",
+    "Ahmed sent you 300.00 EGP",
+    "Ahmed transferred 300.00 EGP to you",
+    "300.00 EGP has been transferred to your account from Ahmed",
+    "Ahmed → you: EGP 1,250.50",
+    "Ahmed → you: 1,250.50",
+    "تم تحويل 500 جنيه إلى حسابك من أحمد",
+    "تم تحويل 500 جنيه لك من أحمد",
+    "تم تحويل 500 جنيه إليك من أحمد",
+    "لقد استلمت 500 جنيه من أحمد",
+    "لقد استلمت تحويل بمبلغ 500 جنيه من أحمد",
+    "تم استلام 500 جنيه من أحمد",
+    "أحمد حول لك 500 جنيه",
+    "أرسل لك أحمد 500 جنيه",
+    "وصلك تحويل 500 جنيه من أحمد",
+    "تم إضافة 500 جنيه إلى حسابك",
+    "Ahmed 500 EGP",
+    "Ahmed sent 300.00 EGP to you",
+    "Transfer of 500.00 EGP from Ahmed to Corner Shop",
+    "Your transaction of 500.00 EGP from Ahmed was successful",
+    "تم تحويل 500 جنيه من أحمد إلى محمد",
+    "Ahmed 500 جنيه. إذا لم تكن قمت بهذه العملية اتصل بنا",
+)
+
+
+@pytest.mark.parametrize("body", NOTICES_OUT)
+def test_an_instapay_notice_of_money_sent_is_not_money_received(body):
+    parsed = parse_bank_sms(body, "InstaPay")
+    assert parsed is not None and parsed.direction == SmsDirection.OUT
+    assert is_not_received(body, "InstaPay")
+
+
+@pytest.mark.parametrize("body", NOTICES_IN)
+def test_an_instapay_notice_of_money_received_is_kept(body):
+    parsed = parse_bank_sms(body, "InstaPay")
+    assert parsed is not None and parsed.direction == SmsDirection.IN
+    assert not is_not_received(body, "InstaPay")
+
+
 def test_real_pairs_verify_and_direction_must_match():
     for body, amount, minute in REAL_PAIRS:
         parsed = parse_bank_sms(body)

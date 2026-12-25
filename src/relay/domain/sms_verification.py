@@ -271,12 +271,29 @@ _NOTICE_SKIP = re.compile(
 )
 _NOTICE_OUT = re.compile(
     r"\bsent\b|\bpaid\b|transferred to|you transferred|دفعت|حولت|حوّلت|أرسلت|ارسلت|"
-    r"تم الدفع|تم ارسال|تم إرسال",
+    r"تم الدفع|تم ارسال|تم إرسال|from\s+your\s+account|من\s+حساب(?:ك|كم)\b|"
+    r"قمت\s+ب(?:تحويل|إرسال|ارسال|دفع)",
     re.I,
 )
+# "Transfer of 500.00 EGP to Ahmed": to anyone but this account. Not read this way
+# when the notice names who it is from, since that may be money received.
+_NOTICE_TO_OTHERS = re.compile(
+    r"(?:transfer|transferred|transaction|payment)\b.{0,60}\bto\s+(?!you|account)|"
+    r"successful\w*\s+transferred|\byour\s+(?:transfer|transaction|payment)\b|"
+    r"تحويل.{0,60}(?:إلى|الى)\s+(?!حساب(?:ك|كم|\s+رقم)\b)|تحويلك",
+    re.I,
+)
+_NOTICE_FROM = re.compile(r"\bfrom\s+(?!you)|(?<!\w)من\s+(?!حساب(?:ك|كم)\b)", re.I)
 _NOTICE_IN = re.compile(
-    r"sent you|transferred to you|to your account|أرسل لك|ارسل لك|حول لك|حوّل لك|"
+    r"sent you|(?:sent|transferred)\b.{0,60}\bto you\b|→ you|to your account|"
+    r"تحويل.{0,60}\s(?:لك|إليك|اليك)\b|أرسل لك|ارسل لك|حول لك|حوّل لك|"
     r"بعت لك|بعتلك|لحسابك|إلى حسابك|الى حسابك",
+    re.I,
+)
+# "Ahmed received 500.00 EGP from you": the money came to someone else.
+_NOTICE_THEIRS = re.compile(
+    r"received\b.{0,60}\bfrom\s+you\b|received\s+your\s+(?:transfer|payment)|"
+    r"استلم\s.{0,80}\sمنك\b",
     re.I,
 )
 # Without a currency, only a number with two decimals ("500.00") is an amount.
@@ -288,11 +305,15 @@ _PLAIN_AMOUNT = re.compile(
 def _parse_notice(text: str) -> ParsedSms | None:
     if _EXCLUDED.search(text) or _NOTICE_SKIP.search(text):
         return None
-    if _IN_WORDS.search(text) or _NOTICE_IN.search(text):
+    if _NOTICE_THEIRS.search(text):
+        direction = SmsDirection.OUT
+    elif _IN_WORDS.search(text) or _NOTICE_IN.search(text):
         if _OUT_WORDS.search(text):
             return None  # contradictory wording; never guess
         direction = SmsDirection.IN
     elif _OUT_WORDS.search(text) or _NOTICE_OUT.search(text):
+        direction = SmsDirection.OUT
+    elif _NOTICE_TO_OTHERS.search(text) and not _NOTICE_FROM.search(text):
         direction = SmsDirection.OUT
     else:
         direction = SmsDirection.IN
@@ -316,6 +337,8 @@ def parse_bank_sms(body: str, sender: str | None = None) -> ParsedSms | None:
     parsed = _parse_ipn(text)
     if parsed is None and _not_arrived(text):
         return None
+    if sender == INSTAPAY_SENDER and _NOTICE_THEIRS.search(text):
+        return _parse_notice(text)
     parsed = parsed or _parse_generic(text)
     if parsed is None and sender == INSTAPAY_SENDER:
         return _parse_notice(text)
