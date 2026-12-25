@@ -206,6 +206,67 @@ def test_an_unread_wording_is_still_shown(body):
     assert not is_not_received(body)
 
 
+# How banks word an incoming transfer, and what can follow it. Safety notes and
+# sender names use the words of outgoing messages; the money still came in.
+CREDITS = (
+    "تم إضافة تحويل لحظي بمبلغ 500.00 جم لحسابكم رقم 0000 من فلان",
+    "تم إضافة تحويل لحظي لحسابكم رقم 0000 بمبلغ 500.00 جم من فلان",
+    "تم استلام تحويل لحظي بمبلغ 500.00 جنيه من فلان لحساب رقم 0000",
+    "تم اضافة حوالة لحظية بمبلغ 500.00 جم من حساب فلان",
+    "تم إضافة المبلغ 500.00 جنيه عن طريق انستاباي",
+    "تم إضافة قيمة تحويل 500.00 جنيه من انستاباي",
+    "تم اضافه مبلغ 500.00 جم تحويل لحظي وارد",
+    "تم استلام مبلغ 500.00 جنيه من فلان عبر انستاباي",
+    "تم استلام حوالة بقيمة EGP 500.00 من فلان",
+    "تم إيداع تحويل بمبلغ 500.00 جنيه في حسابك",
+    "عزيزي العميل تم إضافة 500.00 جنيه الى حسابك من خلال شبكة المدفوعات اللحظية",
+    "تحويل لحظي وارد بمبلغ 500.00 جم من فلان",
+    "إضافة تحويل لحظي 500.00 جم حساب 0000 من فلان",
+    "إيداع 500.00 جم حساب 0000 انستاباي",
+    "لقد استلمت 500.00 جنيه من فلان عبر انستاباي",
+    "استلمت تحويل بقيمة 500.00 جنيه من فلان",
+    "تم استلام تحويل من حساب فلان بمبلغ 500.00 جنيه",
+    "تم تنفيذ إضافة 500.00 جم لحسابكم تحويل لحظي",
+    "IPN transfer received with amount of EGP 500.00 on 0000 at 10:42 AM",
+    "IPN transfer received with amount of EGP 500.00 from AHMED on 0000",
+    "Your account 0000 has been credited by EGP 500.00 IPN transfer from AHMED",
+    "Your a/c 0000 is credited with EGP 500.00",
+    "An amount of EGP 500.00 was credited to account 0000 via InstaPay",
+    "You received EGP 500.00 from AHMED",
+    "You have received an InstaPay transfer of EGP 500.00",
+)
+ENDINGS = (
+    "",
+    " الرصيد المتاح 9000.00 جم",
+    " رقم مرجعي 123456",
+    " للاستفسار 19666",
+    " اذا لم تكن قمت بهذه العملية اتصل 19666",
+    " إذا لم تطلب هذه العملية اتصل بنا",
+    " لا ترسل بيانات بطاقتك لأحد",
+    " لن يطلب البنك الرقم السري من حسابك",
+    " If you did not request this transfer call 19666",
+    " Report if your transfer is wrong",
+    " Do not share details from your account",
+    " from CASH REQUEST CO",
+    " من شركة سداد للتجارة",
+    " من محل ابو صادر",
+    " بتاريخ 25/10/2026 10:15 ص",
+    " في 25-10 10:15",
+)
+
+
+@pytest.mark.parametrize("body", CREDITS)
+def test_no_ending_hides_an_incoming_transfer(body):
+    for ending in ENDINGS:
+        text = body + ending
+        assert not is_not_received(text), text
+        parsed = parse_bank_sms(text)
+        # A word for money sent in the ending may leave it unread, never as OUT.
+        assert parsed is None or parsed.direction == SmsDirection.IN, text
+        if not ending:
+            assert parsed is not None and parsed.amount == Decimal("500.00")
+
+
 def test_real_pairs_verify_and_direction_must_match():
     for body, amount, minute in REAL_PAIRS:
         parsed = parse_bank_sms(body)

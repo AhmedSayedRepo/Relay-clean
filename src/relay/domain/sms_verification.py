@@ -123,41 +123,48 @@ _OUT_WORDS = re.compile(
 )
 # Not InstaPay transfers: never let a card purchase or cash withdrawal match.
 _EXCLUDED = re.compile(r"purchase|withdraw|\bATM\b|\bPOS\b|شراء|سحب|نقاط البيع", re.I)
-# Money that has not arrived: a request, a rejected transfer, or an amount to be
-# added later, e.g. "تم استلام الطلب لرد مبلغ ... و سيتم اضافته ... بمجرد ...".
-_NOT_ARRIVED = re.compile(
+# "Received" or "added" said of something other than money that came in: a
+# request, a refund still to come, a fee, a payee, the person's own payment.
+# It counts only when it is the message's first word of that kind, so nothing
+# after "تم إضافة 500 جنيه" (a sender's name, a safety note) can undo it.
+_NOT_A_CREDIT = re.compile(
     r"refund\s+request|\brequest\w*\b.{0,40}\brefund|\brefund\b.{0,40}\brequested|"
-    r"received\s+(?:a|your|the)\s+(?:\w+\s+)?request|"
+    r"received\s+(?:a|your|the)\s+(?:\w+\s+)?(?:request|payment)|"
+    r"received\s+by\s+(?:the\s+)?(?:merchant|beneficiary)|"
+    r"beneficiary\s+(?:was|has\s+been)\s+added|"
     r"will\s+be\s+(?:credited|added|deposited|refunded|posted)|"
-    r"\b(?:is|are|still)\s+pending|"
-    r"\b(?:was|is|has|been)\s+(?:rejected|declined|failed|unsuccessful|cancell?ed)|"
-    r"\btransfer\b.{0,40}\bfailed|"
     r"استلام\s+(?:ال)?طلب|طلب(?:ك|كم)?\s+ل?(?:رد|استرداد|استرجاع)\b|"
     r"(?:سيتم|سوف\s+يتم)\s+(?:إضاف|اضاف|إيداع|ايداع|رد\b)|"
-    r"(?:سيضاف|سيودع|ستضاف)\b|قيد\s+(?:التنفيذ|المراجعة)|تم\s+رفض|"
-    r"فشل(?:ت)?\s+(?:ال)?(?:تحويل|عملية|إضافة|اضافة|إيداع|ايداع)",
+    r"(?:سيضاف|سيودع|ستضاف)\b|"
+    r"استلام\s+(?:دفعتك|سدادك|المستفيد)|(?:إضافة|اضافة)\s+(?:رسوم|مصاريف|مستفيد)",
     re.I | re.S,
 )
-# Money the account sent, paid or was charged, in words that say whose it was.
+# The transfer itself did not go through.
+_FAILED = re.compile(
+    r"\b(?:transfer|amount|refund|deposit)\b(?:[^.]|\.\d){0,40}"
+    r"(?:\b(?:was|is|has\s+been)\s+(?:rejected|declined|cancell?ed|pending)|\bfailed)|"
+    r"تم\s+رفض\s+(?:إضافة|اضافة|إيداع|ايداع|(?:ال)?تحويل)|"
+    r"فشل(?:ت)?\s+(?:ال)?(?:تحويل|عملية|إضافة|اضافة|إيداع|ايداع)",
+    re.I,
+)
+# Money that left the account. Looked at only to leave an SMS out of the list,
+# never to undo one that says money came in.
+_TOOK = re.compile(r"\b(?:debited|deducted)\b|تم\s+خصم", re.I)
 _SENT = re.compile(
-    r"\b(?:debited|deducted|withdrawn|outward|outgoing)\b|\bwas\s+charged|"
+    r"\bwithdrawn\b|\boutward\b|\boutgoing\b|\bwas\s+charged|"
+    r"(?:transfer|transferred|paid|payment)\b(?:[^.]|\.\d){0,60}"
     r"from\s+your\s+(?:\w+\s+)?(?:account|card)|"
     r"\byou(?:\s+have|'ve)?\s+(?:sent|paid|transferred|withdrew)|"
-    r"\byour\s+(?:transfer|payment)\b|received\s+your\s+(?:\w+\s+)?payment|"
-    r"received\s+by\s+(?!you)|\bbill\s+payment|beneficiary\s+(?:was|has\s+been)\s+added|"
-    r"(?<!بعد )خصم|صادر|من\s+(?:حساب|بطاقت)(?:ك|كم)\b|"
-    r"قمت\s+ب|تم\s+(?:إرسال|ارسال|سحب|سداد|دفع)|"
-    r"استلام\s+(?:دفعتك|سدادك|المستفيد)|(?:إضافة|اضافة)\s+(?:رسوم|مصاريف|مستفيد)|"
+    r"\byour\s+(?:transfer|payment)\s+(?:of|to)\b|\bbill\s+payment|"
+    r"تحويل\s+صادر|(?:تحويل|حوالة)(?:[^.]|\.\d){0,60}من\s+حساب(?:ك|كم)\b|"
+    r"(?<!تكن )(?<!ما )(?<!اذا )(?<!إذا )قمت\s+ب|"
+    r"تم\s+(?:إرسال|ارسال|سحب|سداد|دفع)|"
     r"تم\s+تحويل.{0,40}(?:إلى|الى)\s+(?!(?:رقم\s+)?حساب)",
     re.I,
 )
-# Words that say the money came to this account.
 _TO_ACCOUNT = re.compile(
-    r"to\s+your\s+(?:\w+\s+)?account|\baccount\b[^.]{0,40}\bcredited\s+(?:with|by)|"
-    r"you(?:\s+have|'ve)?\s+received\s+(?:EGP|LE|\d)|^\W*received\s+(?:EGP|LE|\d)|"
-    r"(?:تم|لقد)\s+(?:إضافة|اضافة|إيداع|ايداع|استلام)\s+(?:مبلغ|تحويل|\d)|"
-    r"\binward\b|\bincoming\b|"
-    r"(?:إلى|الى|في|فى)\s+حساب(?:ك|كم)\b|لحساب(?:ك|كم)\b|وارد",
+    r"to\s+your\s+(?:\w+\s+)?account|"
+    r"(?:إلى|الى|في|فى)\s+حساب(?:ك|كم)\b|لحساب(?:ك|كم)\b",
     re.I,
 )
 _INSTAPAY = re.compile(
@@ -230,6 +237,13 @@ def _amounts(text: str, patterns: Sequence[re.Pattern[str]] = _AMOUNTS) -> set[D
     return found
 
 
+def _not_arrived(text: str) -> bool:
+    if _FAILED.search(text):
+        return True
+    other, credit = _NOT_A_CREDIT.search(text), _IN_WORDS.search(text)
+    return other is not None and (credit is None or other.start() <= credit.start())
+
+
 def _parse_generic(text: str) -> ParsedSms | None:
     """English or Arabic wording with one clear direction and one amount."""
     if _EXCLUDED.search(text):
@@ -239,8 +253,6 @@ def _parse_generic(text: str) -> ParsedSms | None:
         return None  # neither or both: unclear direction
     if money_out and not _INSTAPAY.search(text):
         return None  # a debit must say it is an InstaPay/IPN transfer
-    if money_in and _SENT.search(text) and not _TO_ACCOUNT.search(text):
-        return None  # "your transfer was received by ..." is money out
     found = _amounts(text)
     if len(found) != 1:
         return None
@@ -302,7 +314,7 @@ def parse_bank_sms(body: str, sender: str | None = None) -> ParsedSms | None:
         return None
     text = body.translate(_DIGITS)
     parsed = _parse_ipn(text)
-    if parsed is None and _NOT_ARRIVED.search(text):
+    if parsed is None and _not_arrived(text):
         return None
     parsed = parsed or _parse_generic(text)
     if parsed is None and sender == INSTAPAY_SENDER:
@@ -334,13 +346,17 @@ def is_not_received(body: str, sender: str | None = None) -> bool:
     if parsed is not None:
         return parsed.direction == SmsDirection.OUT
     text = body.translate(_DIGITS)
-    if _NOT_ARRIVED.search(text):
+    if _not_arrived(text):
+        return True
+    credit, took = _IN_WORDS.search(text), _TOOK.search(text)
+    if credit is not None:
+        # Taken first, then "added to" someone else's account.
+        return took is not None and took.start() < credit.start()
+    if took is not None:
         return True
     if _TO_ACCOUNT.search(text):
         return False
-    if _SENT.search(text):
-        return True
-    return bool(_EXCLUDED.search(text)) and not _IN_WORDS.search(text)
+    return bool(_SENT.search(text) or _EXCLUDED.search(text))
 
 
 def window_bounds(
