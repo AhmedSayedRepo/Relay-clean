@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "./api";
+import { companyName } from "./company";
 import { formatMessage, useI18n } from "./i18n";
 import { useRole } from "./role";
 
@@ -17,11 +18,11 @@ export function LinkMashaweerPage({ token }: { token: string }) {
 }
 
 function LinkRequest({ token, query }: { token: string; query: URLSearchParams }) {
-  const { messages: m } = useI18n(); const c = m.linkMashaweer; const access = useRole(); const go = useNavigate();
+  const { locale, messages: m } = useI18n(); const c = m.linkMashaweer; const access = useRole(); const go = useNavigate();
   const url = query.get("u") ?? ""; const publicKey = query.get("k") ?? ""; const ticket = query.get("t") ?? "";
   const [pairing, setPairing] = useState<Pairing | null>(null); const [phone, setPhone] = useState("");
   const [busy, setBusy] = useState(false); const [done, setDone] = useState(false); const [error, setError] = useState("");
-  const company = access.companies && access.companies.length > 1 ? access.companies.find((item) => item.id === access.company)?.name : undefined;
+  const company = access.companies && access.companies.length > 1 ? companyName(access.companies.find((item) => item.id === access.company), locale) : "";
 
   function why(failure: unknown) {
     const status = failure instanceof ApiError ? failure.status : 0;

@@ -61,7 +61,7 @@ describe("the Mashaweer link", () => {
   it("says what is wrong", async () => {
     serve({ linked: true, device_id: "a", problem: "key" }, 409);
     mount();
-    expect(await screen.findByText(/no longer accepts this code/)).toBeInTheDocument();
+    expect(await screen.findByText(/no longer accepts this link/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("New code (replaces the saved one)"), { target: { value: "code" } });
     fireEvent.click(screen.getByRole("button", { name: "Link" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Mashaweer refused the code. Link again from the Mashaweer app.");
