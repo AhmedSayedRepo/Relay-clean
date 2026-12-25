@@ -35,7 +35,7 @@ function api(url, method) {
   const browser = await chromium.launch();
   async function open(name, { width = 1440, height = 900, locale = "en", theme = "light", hash = "", steps = async () => {} } = {}) {
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
-    await context.addInitScript(([l, t]) => { localStorage.setItem("relay.locale", l); localStorage.setItem("relay.theme", t); }, [locale, theme]);
+    await context.addInitScript(([l, t]) => { localStorage.setItem("relay.locale", l); localStorage.setItem("relay.theme", t); localStorage.setItem("relay.whatsNewSeen", "1.1.2"); }, [locale, theme]);
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -53,7 +53,7 @@ function api(url, method) {
     try { await steps(page); } catch (e) { errors.push(String(e).slice(0, 120)); }
     await page.waitForTimeout(250);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    await page.screenshot({ path: path.join(out, name + ".png"), fullPage: true });
+    await page.screenshot({ path: path.join(out, name + ".png"), fullPage: false });
     console.log(`::notice title=${name}::overflow ${overflow}px${errors.length ? " ERRORS " + errors.join(" | ").slice(0, 600) : ""}`);
     await context.close();
   }
