@@ -165,8 +165,7 @@ object UpdateCheck {
         ).also { shown(it) }
     }
 
-    private fun errorColor(look: Look) =
-        if (look.dark) 0xFFFF9C8C.toInt() else 0xFFA83E32.toInt()
+    private fun errorColor(look: Look) = if (look.dark) 0xFFFF9C8C.toInt() else 0xFFA83E32.toInt()
 
     private fun appIcon(activity: Activity) =
         activity.applicationInfo.loadIcon(activity.packageManager)
