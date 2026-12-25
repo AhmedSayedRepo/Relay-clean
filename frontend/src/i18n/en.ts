@@ -229,7 +229,7 @@ export const en = {
     done: "Linked to {company}. Go back to Mashaweer: it will say Relay is linked.",
     expired: "This link request expired or was used. Go back to Mashaweer and press Link Relay again.",
     notMashaweer: "This link is not from Mashaweer, so nothing was linked.",
-    notAllowed: "Your account cannot make this link. A company admin links a shop; the fees are linked by Relay's platform owner.",
+    notAllowed: "Your account cannot make this link. Only the company's admin, or Relay's platform owner, can.",
     unpaid: "The shop's subscription in Mashaweer is without Relay. Ask Mashaweer for the one with Relay.",
   },
   recipientSettings: {

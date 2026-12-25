@@ -10,23 +10,24 @@ const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON
 const opened = "/link-mashaweer?u=https%3A%2F%2Fexample.supabase.co&k=sb_publishable_test&t=" + "ab".repeat(32);
 const asked = { url: "https://example.supabase.co", public_key: "sb_publishable_test", ticket: "ab".repeat(32) };
 
+const two = [{ id: "c1", name: "Test company", name_ar: null }, { id: "c2", name: "Mashaweer", name_ar: null }];
+
 function serve(pairing: object, info = 200, link = 200) {
   const writes: { path: string; body: unknown }[] = [];
-  const asCompany: (string | undefined)[] = [];
-  const now = { admin: false, shop_name: "Test shop", company_id: "c1", company_name: "Test company", company_name_ar: null, has_shop: false, linked: false, device_id: null, devices: [{ id: "a", name: "Phone a" }], ...pairing };
+  const now = { admin: false, shop_name: "Test shop", company_id: "c1", company_name: "Test company", company_name_ar: null, has_shop: false, linked: false, device_id: null, devices: [{ id: "a", name: "Phone a" }], companies: two.slice(0, 1), ...pairing };
   vi.spyOn(globalThis, "fetch").mockImplementation((address, init) => {
     const path = String(address).replace("/api/v1", "");
-    writes.push({ path, body: JSON.parse(String(init?.body)) });
-    const company = (init?.headers as Record<string, string>)["X-Relay-Tenant"];
-    asCompany.push(company);
+    const body = JSON.parse(String(init?.body)) as { company_id?: string };
+    writes.push({ path, body });
+    const company = body.company_id;
     const status = path.endsWith("/info") ? info : link;
     const answer = company === "c2" ? { ...now, company_id: "c2", company_name: "Mashaweer", has_shop: false, devices: [{ id: "b", name: "Phone b" }] } : now;
     return status === 200 ? json(answer) : json({ error: { code: "x", message: "x", request_id: "x" } }, status);
   });
-  return Object.assign(writes, { asCompany });
+  return writes;
 }
-const two = [{ id: "c1", name: "Test company", name_ar: null }, { id: "c2", name: "Mashaweer", name_ar: null }];
-const mount = (companies = two.slice(0, 1)) => render(<ThemeProvider><I18nProvider><RoleContext.Provider value={{ role: "ADMIN", granted: [], companies, company: "c1" }}><MemoryRouter initialEntries={[opened]}><Routes>
+// The portal knows only its own company; the page offers those the server names.
+const mount = () => render(<ThemeProvider><I18nProvider><RoleContext.Provider value={{ role: "ADMIN", granted: [], companies: two.slice(0, 1), company: "c1" }}><MemoryRouter initialEntries={[opened]}><Routes>
   <Route path="/link-mashaweer" element={<LinkMashaweerPage token="t" />} />
   <Route path="*" element={<p>home</p>} />
 </Routes></MemoryRouter></RoleContext.Provider></I18nProvider></ThemeProvider>);
@@ -40,10 +41,10 @@ describe("linking from Mashaweer", () => {
     mount();
     expect(await screen.findByText("Mashaweer: Test shop")).toBeInTheDocument();
     expect(screen.getByText("It links to the company Test company.")).toBeInTheDocument();
-    expect([...writes]).toEqual([{ path: "/settings/mashaweer-pair/info", body: asked }]);
+    expect(writes).toEqual([{ path: "/settings/mashaweer-pair/info", body: asked }]);
     fireEvent.click(screen.getByRole("button", { name: "Link" }));
     expect(await screen.findByText(/it will say Relay is linked/)).toBeInTheDocument();
-    expect(writes[1]).toEqual({ path: "/settings/mashaweer-pair", body: { ...asked, device_id: "a" } });
+    expect(writes[1]).toEqual({ path: "/settings/mashaweer-pair", body: { ...asked, device_id: "a", company_id: "c1" } });
   });
 
   it("names Mashaweer's administration, and warns that the old link goes", async () => {
@@ -54,8 +55,8 @@ describe("linking from Mashaweer", () => {
   });
 
   it("has the person choose the company for the fees, and links that one", async () => {
-    const writes = serve({ admin: true, shop_name: null, has_shop: true });
-    mount(two);
+    const writes = serve({ admin: true, shop_name: null, has_shop: true, companies: two });
+    mount();
     const select = await screen.findByLabelText("The company it links to");
     expect(select).toHaveValue("");
     expect(screen.getByRole("button", { name: "Link" })).toBeDisabled();
@@ -66,8 +67,8 @@ describe("linking from Mashaweer", () => {
     expect(screen.queryByText(/already linked to a shop/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Link" }));
     expect(await screen.findByText(/Linked to Mashaweer\./)).toBeInTheDocument();
-    expect(writes.asCompany).toEqual([undefined, "c1", "c2", "c2"]);
-    expect(writes[3]).toEqual({ path: "/settings/mashaweer-pair", body: { ...asked, device_id: "b" } });
+    expect(writes.map((write) => (write.body as { company_id?: string }).company_id)).toEqual([undefined, "c1", "c2", "c2"]);
+    expect(writes[3]).toEqual({ path: "/settings/mashaweer-pair", body: { ...asked, device_id: "b", company_id: "c2" } });
   });
 
   it("links nothing on Not now", async () => {
