@@ -4,7 +4,6 @@ import { BankAccountsCard } from "./components/BankAccountsCard";
 import { BranchesCard } from "./components/BranchesCard";
 import { MashaweerCard } from "./components/MashaweerCard";
 import { SubscriptionCard } from "./billing";
-import { useRole } from "./role";
 import { PageHeading, Status } from "./components/Layout";
 import { branchName, useBranches } from "./branches";
 import { contextHelp } from "./help/topics";
