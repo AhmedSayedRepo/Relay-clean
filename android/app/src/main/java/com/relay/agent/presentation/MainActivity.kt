@@ -20,6 +20,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,7 @@ import com.relay.agent.data.CompanyBrand
 import com.relay.agent.data.KeepConnectedService
 import com.relay.agent.presentation.theme.CompanyLook
 import com.relay.agent.presentation.theme.RelayTheme
+import com.relay.agent.presentation.theme.rememberAutoDark
 
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) {
@@ -68,7 +70,19 @@ class MainActivity : ComponentActivity() {
             // The company's look, once the platform owner set one.
             val brand by branding.brand.collectAsStateWithLifecycle()
             val look = remember(brand) { brand?.look() }
-            RelayTheme(look = look) {
+            // Dark from 7 in the evening too, and the navigation bar with it.
+            val dark = rememberAutoDark()
+            LaunchedEffect(dark) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                    navigationBarStyle = if (dark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                )
+            }
+            RelayTheme(dark = dark, look = look) {
                 // One window at a time: the update first, then the rest.
                 var updating by remember { mutableStateOf(false) }
                 AgentScreen(
@@ -252,5 +266,7 @@ private fun CompanyBrand.look(): CompanyLook = CompanyLook(
     color?.let { ComposeColor(it) },
     logo?.let { file ->
         runCatching { BitmapFactory.decodeFile(file.path)?.asImageBitmap() }.getOrNull()
-    }
+    },
+    accent?.let { ComposeColor(it) },
+    textColor?.let { ComposeColor(it) }
 )

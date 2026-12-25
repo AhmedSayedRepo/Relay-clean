@@ -148,7 +148,13 @@ private val RelayShapes = Shapes(
 
 /** The company's look set by the platform owner; null: Relay's own. */
 @Immutable
-data class CompanyLook(val name: String, val color: Color?, val logo: ImageBitmap?)
+data class CompanyLook(
+    val name: String,
+    val color: Color?,
+    val logo: ImageBitmap?,
+    val accent: Color? = null,
+    val text: Color? = null
+)
 
 val LocalCompanyLook = staticCompositionLocalOf<CompanyLook?> { null }
 
@@ -185,8 +191,16 @@ fun RelayTheme(
     look: CompanyLook? = null,
     content: @Composable () -> Unit
 ) {
-    val (relay, scheme) = branded(dark, look?.color)
-    CompositionLocalProvider(LocalRelayColors provides relay, LocalCompanyLook provides look) {
+    val (base, scheme) = branded(dark, look?.color)
+    // The colour chosen for text sits on the company colour, as in the portal.
+    val relay = look?.text?.let {
+        base.copy(onHeader = it, onHeaderSoft = it.copy(alpha = 0.8f))
+    } ?: base
+    CompositionLocalProvider(
+        LocalRelayColors provides relay,
+        LocalCompanyLook provides look,
+        LocalGlass provides glassFor(dark, look?.color, look?.accent, look?.text)
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             typography = RelayTypography,

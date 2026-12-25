@@ -16,12 +16,6 @@
     <string name="installs_allow">اسمح بالتثبيت</string>
     <string name="update_now">حدّث دلوقتي</string>
     <string name="update_later">بعدين</string>
-    <string name="not_now">مش دلوقتي</string>
-    <string name="fingerprint_offer_title">تدخل بالبصمة؟</string>
-    <string name="fingerprint_offer_body">المرة الجاية هتدخل بلمسة واحدة. الإيميل وكلمة المرور بيفضلوا على الموبايل ده ومقفولين ببصمتك. لو ضفت بصمة جديدة للموبايل هيتمسحوا.</string>
-    <string name="fingerprint_offer_yes">استخدم البصمة</string>
-    <string name="fingerprint_save_title">أكّد عشان نحفظ تسجيل الدخول</string>
-    <string name="fingerprint_unlock_title">الدخول إلى Relay</string>
     <string name="update_downloading">بيتنزّل… %1$d%% · %2$s من %3$s م.ب</string>
     <string name="update_installing">بيثبّت التحديث…</string>
     <string name="update_failed">التنزيل ما كملش. اتأكد من النت وجرّب تاني.</string>
@@ -29,4 +23,12 @@
     <string name="update_allow_installs">علشان تحدّث، اسمح لـ Relay Operator يثبّت تطبيقات: دوس حدّث دلوقتي، شغّل "السماح من هذا المصدر"، وارجع.</string>
     <string name="update_check_failed_title">مقدرناش نشوف التحديثات</string>
     <string name="update_check_failed_body">Relay Operator مقدرش يوصل لسيرفر التحديثات. اتأكد من النت وجرّب تاني.</string>
+    <string name="lock_title">التطبيق مقفول</string>
+    <string name="lock_how">افتحه ببصمتك أو بوشك.</string>
+    <string name="lock_open">افتح بالبصمة</string>
+    <string name="lock_password">ادخل بكلمة السر</string>
+    <string name="lock_prompt_title">افتح Relay</string>
+    <string name="lock_confirm_title">أكّد ببصمتك</string>
+    <string name="lock_unavailable">البصمة مش متاحة على الموبايل دلوقتي. ادخل بكلمة السر.</string>
+    <string name="cancel">إلغاء</string>
 </resources>

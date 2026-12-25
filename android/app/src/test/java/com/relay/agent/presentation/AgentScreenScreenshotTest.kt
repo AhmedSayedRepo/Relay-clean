@@ -1,13 +1,17 @@
 package com.relay.agent.presentation
 
 import android.app.Application
+import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.relay.agent.R
+import com.relay.agent.data.InstaPayNotificationListener
 import com.relay.agent.domain.AgentStatus
 import com.relay.agent.domain.ConnectionState
 import com.relay.agent.domain.EnrollmentState
@@ -15,6 +19,7 @@ import com.relay.agent.presentation.theme.RelayTheme
 import java.io.File
 import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -156,6 +161,27 @@ class AgentScreenScreenshotTest {
     @Config(qualifiers = "+ar")
     fun needsAttentionArabicDark() =
         shoot("needs-attention-arabic-dark", needsAttention, dark = true)
+
+    @Test
+    @Config(qualifiers = "+ar")
+    fun instaPayLineSitsUnderCatchUpButton() {
+        val listener =
+            ComponentName(compose.activity, InstaPayNotificationListener::class.java)
+        Settings.Secure.putString(
+            compose.activity.contentResolver,
+            "enabled_notification_listeners",
+            listener.flattenToString()
+        )
+        shoot("instapay-on-arabic", working)
+        val button = boundsOf(R.string.catch_up_sms)
+        val line = boundsOf(R.string.instapay_on)
+        assertTrue(line.top >= button.bottom)
+    }
+
+    private fun boundsOf(text: Int) =
+        compose.onNodeWithText(compose.activity.getString(text), useUnmergedTree = true)
+            .fetchSemanticsNode()
+            .boundsInRoot
 
     private fun onAllNodesWithTextCount(text: String): Int =
         compose.onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes().size

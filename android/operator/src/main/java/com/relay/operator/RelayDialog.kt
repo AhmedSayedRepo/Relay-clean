@@ -31,11 +31,6 @@ class RelayDialog private constructor(
     fun dismiss() = dialog.dismiss()
 
     companion object {
-        private const val BRAND = 0xFF0F3B40.toInt()
-        private const val BADGE = 0xFFE3ECEA.toInt()
-        private const val INK = 0xFF132A2D.toInt()
-        private const val SOFT = 0xFF56676A.toInt()
-
         @Suppress("LongParameterList")
         fun show(
             activity: Activity,
@@ -52,15 +47,12 @@ class RelayDialog private constructor(
         ): RelayDialog {
             val density = activity.resources.displayMetrics.density
             fun dp(value: Int) = (value * density).toInt()
-            fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
-                setColor(color)
-                cornerRadius = dp(radius).toFloat()
-            }
+            val look = Look.read(activity)
 
             val badge = FrameLayout(activity).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(BADGE)
+                    setColor(Look.mix(look.link, look.card, 0.86f))
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(72), dp(72)).apply {
                     gravity = Gravity.CENTER_HORIZONTAL
@@ -69,7 +61,7 @@ class RelayDialog private constructor(
                 addView(
                     ImageView(activity).apply {
                         setImageDrawable(icon)
-                        if (tintIcon) setColorFilter(BRAND)
+                        if (tintIcon) setColorFilter(look.link)
                     },
                     FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
                 )
@@ -78,13 +70,13 @@ class RelayDialog private constructor(
                 text = title
                 textSize = 20f
                 setTypeface(typeface, Typeface.BOLD)
-                setTextColor(INK)
+                setTextColor(look.ink)
                 gravity = Gravity.CENTER
             }
             val message = TextView(activity).apply {
                 text = body
                 textSize = 15f
-                setTextColor(SOFT)
+                setTextColor(look.soft)
                 gravity = Gravity.CENTER
                 setLineSpacing(0f, 1.25f)
                 layoutParams = LinearLayout.LayoutParams(
@@ -96,9 +88,10 @@ class RelayDialog private constructor(
                 text = primary
                 isAllCaps = false
                 textSize = 15f
-                setTextColor(Color.WHITE)
+                setTextColor(look.onBrand)
                 setTypeface(typeface, Typeface.BOLD)
-                background = rounded(BRAND, 14)
+                background = look.button(dp(14).toFloat())
+                elevation = dp(4).toFloat()
                 stateListAnimator = null
                 minHeight = dp(48)
                 setPadding(dp(20), 0, dp(20), 0)
@@ -108,7 +101,7 @@ class RelayDialog private constructor(
                     text = it
                     isAllCaps = false
                     textSize = 15f
-                    setTextColor(BRAND)
+                    setTextColor(look.link)
                     background = null
                     stateListAnimator = null
                     minHeight = dp(48)
@@ -133,7 +126,7 @@ class RelayDialog private constructor(
             }
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                background = rounded(Color.WHITE, 28)
+                background = look.panel(dp(28).toFloat(), dp(1))
                 setPadding(dp(24), dp(28), dp(24), dp(20))
                 addView(badge)
                 addView(heading)

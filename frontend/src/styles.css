@@ -147,6 +147,7 @@ a:hover { color: var(--accent); }
 @keyframes ra-ring { 0%, 38% { transform: scale(1); stroke: rgba(255,255,255,.14); } 50%, 70% { transform: scale(1.08); stroke: var(--signal); } 85%, 100% { transform: scale(1); stroke: rgba(255,255,255,.14); } }
 .relay-art g { transform-box: fill-box; transform-origin: center; }
 .form-panel { display: grid; gap: .9rem; align-content: start; }.form-panel label { display: grid; gap: .35rem; }.form-panel .badge { justify-self: start; }
+.form-panel summary { cursor: pointer; color: var(--ink-soft); font-size: .88rem; }.form-panel details > :not(summary) { margin-block-start: .9rem; }
 .form-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
 .steps { margin: 0 0 1rem; padding-inline-start: 1.25rem; line-height: 1.7; }
 @media (max-height: 520px) { .rail-art { display: none; } }
@@ -1448,3 +1449,95 @@ td button, td .row-actions a, td select { min-height: 2rem; padding: .25rem .7re
 .sms-delay li.slowest > span, .sms-delay li.slowest > b { color: var(--warning, #b45309); font-weight: 600; }
 .sms-delay ul { margin: 2px 0 0; padding-inline-start: 16px; font-size: .85rem; opacity: .85; }
 .alert-fix { display: block; }
+
+/* ---- Glass --------------------------------------------------------------
+   The same glass as Mashaweer, in this company's colours: everything below is
+   mixed from --brand, --brand-2 and the accent, so the colours chosen in the
+   settings (branding.ts) change the glass too. */
+:root, :root[data-theme="light"] {
+  --glass-warm: #f2a97a;
+  --glass-page:
+    radial-gradient(44rem 34rem at 94% 6%, color-mix(in srgb, var(--glass-warm) 44%, transparent), transparent 70%),
+    radial-gradient(40rem 36rem at 0% 36%, color-mix(in srgb, var(--brand-2) 30%, transparent), transparent 70%),
+    radial-gradient(36rem 30rem at 92% 70%, rgba(255, 213, 154, .36), transparent 70%),
+    radial-gradient(46rem 40rem at 6% 98%, color-mix(in srgb, var(--brand-2) 26%, transparent), transparent 70%),
+    linear-gradient(to bottom, #e9f2f0, #f4f3ee 55%, #e9f1ed);
+  --glass-head: linear-gradient(to bottom left, color-mix(in srgb, var(--brand-2) 90%, #fff) 0%, var(--brand) 60%, color-mix(in srgb, var(--brand) 74%, #000) 100%);
+  --glass-card: rgba(255, 255, 255, .62);
+  --glass-rim: rgba(255, 255, 255, .92);
+  --glass-sheen: linear-gradient(to bottom, rgba(255, 255, 255, .55), rgba(255, 255, 255, 0) 48%);
+  --glass-shadow: 0 10px 26px color-mix(in srgb, var(--brand) 15%, transparent);
+  --glass-button-shadow: 0 4px 12px color-mix(in srgb, var(--brand) 26%, transparent);
+}
+:root[data-theme="dark"] {
+  --glass-warm: #eda06d;
+  --glass-page:
+    radial-gradient(44rem 36rem at 6% 4%, color-mix(in srgb, var(--brand-2) 70%, transparent), transparent 70%),
+    radial-gradient(36rem 30rem at 98% 26%, color-mix(in srgb, var(--glass-warm) 17%, transparent), transparent 70%),
+    radial-gradient(44rem 38rem at 0% 66%, color-mix(in srgb, var(--brand-2) 48%, transparent), transparent 70%),
+    radial-gradient(42rem 36rem at 96% 88%, color-mix(in srgb, var(--brand-2) 40%, transparent), transparent 70%),
+    linear-gradient(to bottom, color-mix(in srgb, var(--brand-2) 62%, #06151A), color-mix(in srgb, var(--brand-2) 34%, #07171a) 45%, #06151A);
+  --glass-head: linear-gradient(to bottom left, color-mix(in srgb, var(--brand-2) 92%, #fff) 0%, var(--brand-2) 40%, color-mix(in srgb, var(--brand-2) 45%, var(--brand)) 100%);
+  --glass-card: rgba(255, 255, 255, .085);
+  --glass-rim: rgba(255, 255, 255, .18);
+  --glass-sheen: linear-gradient(to bottom, rgba(255, 255, 255, .09), rgba(255, 255, 255, 0) 48%);
+  --glass-shadow: 0 10px 26px rgba(0, 8, 10, .34);
+  --glass-button-shadow: 0 4px 12px rgba(0, 8, 10, .4);
+}
+/* The accent chosen in the settings is the warm pool. */
+:root[data-branded] { --glass-warm: var(--company-glow); }
+
+body { background: transparent; }
+body::before { content: ""; position: fixed; inset: 0; z-index: -1; background: var(--glass-page); pointer-events: none; }
+
+.metric, .panel, .record-card, .help-card, .journey, .table-wrap, .login-card form {
+  background: var(--glass-sheen), var(--glass-card); border: 1px solid var(--glass-rim); border-radius: calc(var(--radius) + .35rem); box-shadow: var(--glass-shadow);
+}
+.table-wrap.flush, .panel .table-wrap { background: transparent; box-shadow: none; }
+.table-wrap.flush { border: 0; border-radius: 0; }
+.metric::after { opacity: .7; }
+.panel-head { margin: -1.2rem -1.2rem .9rem; padding: .85rem 1.2rem; border-radius: calc(var(--radius) + .3rem) calc(var(--radius) + .3rem) 0 0; background: linear-gradient(to right, color-mix(in srgb, var(--brand-2) 16%, transparent), color-mix(in srgb, var(--brand-2) 3%, transparent)); }
+[dir="rtl"] .panel-head { background: linear-gradient(to left, color-mix(in srgb, var(--brand-2) 16%, transparent), color-mix(in srgb, var(--brand-2) 3%, transparent)); }
+
+/* Buttons keep the company colour, with a light across the top and a shadow. */
+button, .button-link { background-image: linear-gradient(to bottom, rgba(255, 255, 255, .2), rgba(255, 255, 255, 0) 55%); }
+button:not([class]), .button-link { box-shadow: var(--glass-button-shadow); }
+.quiet-button, .icon-button, .chip, .choice { box-shadow: var(--glass-shadow); }
+.shift-card.active { background: linear-gradient(to bottom left, color-mix(in srgb, var(--brand-2) 90%, #fff), var(--brand) 100%); border-color: rgba(255, 255, 255, .34); }
+
+.side-rail { background: linear-gradient(to bottom, rgba(255, 255, 255, .12), rgba(255, 255, 255, 0) 18rem), var(--glass-head); border-inline-end-color: rgba(255, 255, 255, .22); }
+.primary-nav a { border: 1px solid transparent; }
+.primary-nav a.active { background: rgba(255, 255, 255, .17); border-color: rgba(255, 255, 255, .26); }
+:root:not([data-text]) .primary-nav a:not(.active):not(:hover) { color: #dbeae7; }
+:root:not([data-text]) .primary-nav a .icon { color: #a5cbc4; }
+:root:not([data-text]) .primary-nav a.active .icon, :root:not([data-text]) .primary-nav a:hover .icon { color: #f2bd72; }
+:root:not([data-text]) .side-rail .rail-caption, :root:not([data-text]) .side-rail .app-version { color: #cfe0dd; }
+:root[data-branded] .primary-nav a.active .icon, :root[data-branded] .primary-nav a:hover .icon { color: var(--company-glow); }
+
+.topbar { background: color-mix(in srgb, var(--canvas) 52%, transparent); -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3); border-block-end-color: var(--glass-rim); }
+
+/* Menus and windows stay solid: nothing may show through. */
+.dialog, .account-popover, .branch-popover { background: var(--glass-sheen), var(--surface); border-color: var(--glass-rim); }
+
+.login-page { background: transparent; }
+.login-brand, .resume-splash { background: var(--glass-head); }
+.login-card form { padding: 1.15rem; }
+.brand-preview { background-image: linear-gradient(to bottom left, rgba(255, 255, 255, .2), rgba(0, 0, 0, .2)); box-shadow: var(--glass-shadow); }
+
+@media (max-width: 850px) {
+  .tab-bar { background: var(--glass-sheen), color-mix(in srgb, var(--surface) 86%, transparent); border-top-color: var(--glass-rim); border-radius: 1.4rem 1.4rem 0 0; box-shadow: 0 -8px 22px color-mix(in srgb, var(--brand) 16%, transparent); }
+  /* Phones: the top bar is the coloured glass header. */
+  .topbar { color: var(--on-brand); background: var(--glass-head); border-block-end: 0; border-radius: 0 0 1.5rem 1.5rem; box-shadow: var(--glass-shadow); }
+  .topbar .account-button, .topbar .branch-button, .topbar .round-icon { color: var(--on-brand); background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .34); }
+  .topbar .account-button .who-line, .topbar .branch-label small, .topbar .account-button > svg, .topbar .branch-button > svg { color: inherit; }
+  .topbar .account-button .role-chip, .topbar .branch-icon { color: var(--on-brand); background: rgba(255, 255, 255, .2); }
+  .topbar .account-button .avatar { color: var(--company-brand, #103e46); background: rgba(255, 255, 255, .93); box-shadow: none; }
+  .account-popover, .branch-popover { color: var(--ink); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .metric, .panel, .record-card, .help-card, .journey, .table-wrap, .login-card form, .topbar, .tab-bar { background: var(--surface); }
+}
+@media print {
+  body::before { display: none; }
+  .metric, .panel, .record-card, .help-card, .journey, .table-wrap { background: #fff; box-shadow: none; }
+}

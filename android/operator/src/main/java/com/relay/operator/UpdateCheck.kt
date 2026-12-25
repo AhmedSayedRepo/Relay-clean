@@ -165,6 +165,9 @@ object UpdateCheck {
         ).also { shown(it) }
     }
 
+    private fun errorColor(look: Look) =
+        if (look.dark) 0xFFFF9C8C.toInt() else 0xFFA83E32.toInt()
+
     private fun appIcon(activity: Activity) =
         activity.applicationInfo.loadIcon(activity.packageManager)
 
@@ -208,6 +211,7 @@ object UpdateCheck {
     private fun offer(activity: Activity, release: Release) {
         val density = activity.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
+        val look = Look.read(activity)
         // "0.9.1  →  0.9.2" in a soft band: what's on the phone, then the new one.
         val versions = TextView(activity).apply {
             text = activity.getString(
@@ -217,18 +221,18 @@ object UpdateCheck {
             )
             textSize = 17f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(0xFF0F3B40.toInt())
+            setTextColor(look.link)
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(12))
             background = GradientDrawable().apply {
-                setColor(0xFFE3ECEA.toInt())
+                setColor(Look.mix(look.link, look.card, 0.86f))
                 cornerRadius = dp(12).toFloat()
             }
         }
         val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
-            progressTintList = ColorStateList.valueOf(0xFF0F3B40.toInt())
+            progressTintList = ColorStateList.valueOf(look.link)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(10)
@@ -236,7 +240,7 @@ object UpdateCheck {
         }
         val status = TextView(activity).apply {
             textSize = 14f
-            setTextColor(0xFF56676A.toInt())
+            setTextColor(look.soft)
             gravity = Gravity.CENTER
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -254,7 +258,7 @@ object UpdateCheck {
         fun say(text: Int, error: Boolean = false) {
             status.visibility = View.VISIBLE
             status.setText(text)
-            status.setTextColor(if (error) 0xFFA83E32.toInt() else 0xFF56676A.toInt())
+            status.setTextColor(if (error) errorColor(look) else look.soft)
         }
         fun begin(window: RelayDialog) {
             if (downloading) return
@@ -277,7 +281,7 @@ object UpdateCheck {
                                 bar.isIndeterminate = false
                                 bar.progress = (done * 100 / total).toInt()
                             }
-                            status.setTextColor(0xFF56676A.toInt())
+                            status.setTextColor(look.soft)
                             status.text = activity.getString(
                                 R.string.update_downloading,
                                 if (total > 0) (done * 100 / total).toInt() else 0,
@@ -298,7 +302,7 @@ object UpdateCheck {
                                 .joinToString(": ")
                             status.visibility = View.VISIBLE
                             status.text = activity.getString(R.string.update_refused, reason)
-                            status.setTextColor(0xFFA83E32.toInt())
+                            status.setTextColor(errorColor(look))
                             bar.visibility = View.GONE
                         }
                     }
@@ -318,7 +322,7 @@ object UpdateCheck {
                                 R.string.update_refused,
                                 "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
                             )
-                            status.setTextColor(0xFFA83E32.toInt())
+                            status.setTextColor(errorColor(look))
                         }
                         bar.visibility = View.GONE
                         window.primary.isEnabled = true

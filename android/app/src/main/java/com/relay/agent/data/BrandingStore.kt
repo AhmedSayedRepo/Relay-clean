@@ -22,7 +22,10 @@ data class CompanyBrand(
     val name: String,
     val color: Int?,
     val logo: File?,
-    val logoVersion: String?
+    val logoVersion: String?,
+    /** The other two colours of the settings; null: Relay's own. */
+    val accent: Int? = null,
+    val textColor: Int? = null
 )
 
 /**
@@ -38,11 +41,14 @@ class BrandingStore(private val context: Context, private val api: RelayApi) {
     private fun load(): CompanyBrand? {
         val name = prefs.getString(NAME, null) ?: return null
         val version = prefs.getString(LOGO_VERSION, null)
+        fun saved(key: String): Int? = if (prefs.contains(key)) prefs.getInt(key, 0) else null
         return CompanyBrand(
             name,
-            if (prefs.contains(COLOR)) prefs.getInt(COLOR, 0) else null,
+            saved(COLOR),
             logoFile.takeIf { version != null && it.isFile },
-            version
+            version,
+            saved(ACCENT),
+            saved(TEXT_COLOR)
         )
     }
 
@@ -60,6 +66,8 @@ class BrandingStore(private val context: Context, private val api: RelayApi) {
             return
         }
         val color = text("color")?.let(::parseColor)
+        val accent = text("accent")?.let(::parseColor)
+        val textColor = text("text_color")?.let(::parseColor)
         val path = text("logo_url")
         val version = text("logo_version")
         var shownVersion = prefs.getString(LOGO_VERSION, null)
@@ -82,6 +90,8 @@ class BrandingStore(private val context: Context, private val api: RelayApi) {
         prefs.edit {
             putString(NAME, name)
             if (color != null) putInt(COLOR, color) else remove(COLOR)
+            if (accent != null) putInt(ACCENT, accent) else remove(ACCENT)
+            if (textColor != null) putInt(TEXT_COLOR, textColor) else remove(TEXT_COLOR)
             if (shownVersion != null) {
                 putString(LOGO_VERSION, shownVersion)
             } else {
@@ -113,6 +123,8 @@ class BrandingStore(private val context: Context, private val api: RelayApi) {
     companion object {
         private const val NAME = "name"
         private const val COLOR = "color"
+        private const val ACCENT = "accent"
+        private const val TEXT_COLOR = "text_color"
         private const val LOGO_VERSION = "logo_version"
         private const val MAX_LOGO_BYTES = 256 * 1024
         private val logger: Logger = Logger.getLogger(BrandingStore::class.java.name)
