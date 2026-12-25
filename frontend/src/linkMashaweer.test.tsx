@@ -40,7 +40,7 @@ describe("linking from Mashaweer", () => {
     mount();
     expect(await screen.findByText("Mashaweer: Test shop")).toBeInTheDocument();
     expect(screen.getByText("It links to the company Test company.")).toBeInTheDocument();
-    expect(writes).toEqual([{ path: "/settings/mashaweer-pair/info", body: asked }]);
+    expect([...writes]).toEqual([{ path: "/settings/mashaweer-pair/info", body: asked }]);
     fireEvent.click(screen.getByRole("button", { name: "Link" }));
     expect(await screen.findByText(/it will say Relay is linked/)).toBeInTheDocument();
     expect(writes[1]).toEqual({ path: "/settings/mashaweer-pair", body: { ...asked, device_id: "a" } });
