@@ -1797,6 +1797,7 @@ async def auto_confirm(
     still against every other receipt of its day."""
     from relay.application.errors import Conflict
     from relay.infrastructure.email_settings import recipient
+    from relay.infrastructure.mashaweer import fee_windows
     from relay.infrastructure.text_recheck import (
         VERSION,
         pending,
@@ -1816,6 +1817,8 @@ async def auto_confirm(
     async with database.session() as session:
         reviewer = await company_admin(session)
         owner = await recipient(session)
+        # Mashaweer's fees: only an SMS near the time each was sent backs it.
+        fee_near = await fee_windows(session)
         rows = (
             await session.execute(
                 select(
@@ -1939,6 +1942,9 @@ async def auto_confirm(
         Same-reference copies are judged among themselves first; the original
         of a group is a confirmed one, else the best ranked (rank)."""
         matches = repeats(candidate_id, day, mine)
+        if candidate_id in fee_near:
+            # Fees are all the same amount: that alone makes no copy.
+            matches = [match for match in matches if match[0] != "amount"]
         group = [match for match in matches if match[0] == "reference"] or matches
         if not group:
             return None
@@ -2318,7 +2324,7 @@ async def auto_confirm(
             + "\n"
             + (str(helper["text"]) if helper is not None else "")
         )
-        pending_span = (
+        pending_span = fee_near.get(candidate_id) or (
             (aware(folder_at) - timedelta(hours=1), aware(folder_at) + PENDING_WAIT)
             if is_pending
             else None
@@ -2375,6 +2381,7 @@ async def auto_confirm(
                     evening_before(
                         candidate_id, folder_at, day, resolution, core["amount"]
                     ),
+                    fee_near.get(candidate_id),
                 )
             if free is None:
                 from relay.infrastructure.copies import reject_copies

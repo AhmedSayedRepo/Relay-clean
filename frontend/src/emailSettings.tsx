@@ -38,6 +38,7 @@ type EmailSettings = { sender_name: string; sender_email: string; report_email: 
 /** Admin page: the Gmail sender Relay uses for reset links and the daily report. */
 export function EmailSettingsPage({ token }: { token: string }) {
   const { messages: m } = useI18n(); const e = m.emailSettings;
+  const role = useRole();
   const { data, error, loading } = useApi<EmailSettings>("/settings/email", token);
   const [form, setForm] = useState({ sender_name: "", sender_email: "", app_password: "", report_email: "" });
   const [saved, setSaved] = useState<EmailSettings | null>(null); const [busy, setBusy] = useState(false);
@@ -85,7 +86,8 @@ export function EmailSettingsPage({ token }: { token: string }) {
     {/* Branches under the mail settings, so the two columns stay even. */}
     <BranchesCard token={token} /></div>
     <div className="settings-side"><SubscriptionCard token={token} /><ColorsCard token={token} /><BankAccountsCard token={token} /><RecipientCard token={token} />
-    <ShiftCloseCard token={token} /><MashaweerCard token={token} /></div></div>
+    <ShiftCloseCard token={token} /><MashaweerCard token={token} />
+    {role.platform && <MashaweerCard token={token} fees />}</div></div>
   </section>;
 }
 
