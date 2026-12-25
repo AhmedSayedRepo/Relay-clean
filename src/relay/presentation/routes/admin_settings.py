@@ -330,11 +330,10 @@ class MashaweerRequest(InputModel):
     device_id: UUID | None = None
 
 
-@router.get("/mashaweer", response_model=MashaweerLink)
-async def get_mashaweer(request: Request, uow: Uow) -> MashaweerLink:
+async def _mashaweer(request: Request, uow: Uow, fees: bool) -> MashaweerLink:
     settings = cast(Settings, request.app.state.settings)
-    link = await mashaweer.load_link(uow.session, settings)
-    status_now = await mashaweer.link_status(uow.session)
+    link = await mashaweer.load_link(uow.session, settings, fees)
+    status_now = await mashaweer.link_status(uow.session, fees)
     return MashaweerLink(
         linked=link is not None,
         device_id=link.device_id if link else None,
@@ -347,9 +346,12 @@ async def get_mashaweer(request: Request, uow: Uow) -> MashaweerLink:
     )
 
 
-@router.put("/mashaweer", response_model=MashaweerLink)
-async def put_mashaweer(
-    body: MashaweerRequest, request: Request, uow: Uow, user: AuthenticatedUser
+async def _link_mashaweer(
+    body: MashaweerRequest,
+    request: Request,
+    uow: Uow,
+    user: AuthenticatedUser,
+    fees: bool,
 ) -> MashaweerLink:
     try:
         url, public_key, secret = mashaweer.parse_code(body.code.get_secret_value())
@@ -375,13 +377,48 @@ async def put_mashaweer(
             detail="Could not reach Mashaweer. Try again.",
         ) from None
     settings = cast(Settings, request.app.state.settings)
-    await mashaweer.save_link(uow.session, settings, link, user.id)
+    await mashaweer.save_link(uow.session, settings, link, user.id, fees)
     await uow.commit()
-    return await get_mashaweer(request, uow)
+    return await _mashaweer(request, uow, fees)
+
+
+async def _unlink_mashaweer(request: Request, uow: Uow, fees: bool) -> MashaweerLink:
+    settings = cast(Settings, request.app.state.settings)
+    await mashaweer.remove_link(uow.session, settings, fees)
+    await uow.commit()
+    return await _mashaweer(request, uow, fees)
+
+
+@router.get("/mashaweer", response_model=MashaweerLink)
+async def get_mashaweer(request: Request, uow: Uow) -> MashaweerLink:
+    return await _mashaweer(request, uow, False)
+
+
+@router.put("/mashaweer", response_model=MashaweerLink)
+async def put_mashaweer(
+    body: MashaweerRequest, request: Request, uow: Uow, user: AuthenticatedUser
+) -> MashaweerLink:
+    return await _link_mashaweer(body, request, uow, user, False)
 
 
 @router.delete("/mashaweer", response_model=MashaweerLink)
 async def delete_mashaweer(request: Request, uow: Uow) -> MashaweerLink:
-    await mashaweer.remove_link(uow.session)
-    await uow.commit()
-    return await get_mashaweer(request, uow)
+    return await _unlink_mashaweer(request, uow, False)
+
+
+# The link to Mashaweer's admin, for the fees couriers and shops pay by transfer.
+@router.get("/mashaweer-fees", response_model=MashaweerLink)
+async def get_mashaweer_fees(request: Request, uow: Uow) -> MashaweerLink:
+    return await _mashaweer(request, uow, True)
+
+
+@router.put("/mashaweer-fees", response_model=MashaweerLink)
+async def put_mashaweer_fees(
+    body: MashaweerRequest, request: Request, uow: Uow, user: AuthenticatedUser
+) -> MashaweerLink:
+    return await _link_mashaweer(body, request, uow, user, True)
+
+
+@router.delete("/mashaweer-fees", response_model=MashaweerLink)
+async def delete_mashaweer_fees(request: Request, uow: Uow) -> MashaweerLink:
+    return await _unlink_mashaweer(request, uow, True)

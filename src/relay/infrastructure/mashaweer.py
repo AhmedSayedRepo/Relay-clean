@@ -7,7 +7,12 @@ of the company, and tells Mashaweer what the bank SMS says. Only a matched
 incoming SMS confirms; a photo alone never does.
 
 The shop's owner makes a code in Mashaweer and an admin pastes it in Settings.
-It is stored encrypted, per company, and never sent back to the browser. Relay
+It is stored encrypted, per company, and never sent back to the browser.
+
+A company can hold a second link, to Mashaweer's own admin: couriers and shops
+pay Mashaweer's fees by transfer, and the same is done for those. A fee is the
+same small amount from many people, so only a bank SMS near the time its photo
+was sent confirms it (``fee_windows``). Relay
 does all the asking (the ``mashaweer-sync`` command, every few seconds): Mashaweer
 cannot reach Relay and holds no key of it.
 """
@@ -26,11 +31,13 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     PrimaryKeyConstraint,
     String,
     Uuid,
     delete,
+    false,
     select,
     update,
 )
@@ -60,6 +67,11 @@ from relay.infrastructure.tenancy import TenantScoped, for_each_company
 
 SETTING = "mashaweer_link"
 STATUS = "mashaweer_status"
+FEE_SETTING = "mashaweer_fee_link"
+FEE_STATUS = "mashaweer_fee_status"
+# When a bank SMS may back a fee's photo, around the time it was sent.
+FEE_SMS_BEFORE = timedelta(minutes=30)
+FEE_SMS_AFTER = timedelta(minutes=15)
 # A bank SMS usually comes within a minute; after this the shop is told that
 # none came, so it can look for itself. A later one still confirms.
 NO_SMS_AFTER = timedelta(minutes=30)
@@ -108,6 +120,10 @@ class MashaweerTransferRow(TenantScoped, Base):
     state: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
+    )
+    # Taken over the fees link; ``order_id`` is then the fee transfer's own id.
+    fee: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
     )
 
 
@@ -233,8 +249,15 @@ async def receipt_phones(session: AsyncSession) -> list[tuple[UUID, str]]:
     return receipts + banks
 
 
-async def load_link(session: AsyncSession, settings: Settings) -> Link | None:
-    row = await get_setting(session, SETTING)
+def _keys(fees: bool) -> tuple[str, str]:
+    """Where a link and what is known about it are kept."""
+    return (FEE_SETTING, FEE_STATUS) if fees else (SETTING, STATUS)
+
+
+async def load_link(
+    session: AsyncSession, settings: Settings, fees: bool = False
+) -> Link | None:
+    row = await get_setting(session, _keys(fees)[0])
     text = decrypt(settings, row.value) if row is not None else None
     if text is None:
         return None
@@ -245,8 +268,14 @@ async def load_link(session: AsyncSession, settings: Settings) -> Link | None:
 
 
 async def save_link(
-    session: AsyncSession, settings: Settings, link: Link, actor_id: UUID
+    session: AsyncSession,
+    settings: Settings,
+    link: Link,
+    actor_id: UUID,
+    fees: bool = False,
 ) -> None:
+    other = await load_link(session, settings, not fees)
+    setting, status = _keys(fees)
     text = json.dumps(
         {
             "url": link.url,
@@ -255,53 +284,92 @@ async def save_link(
             "device_id": str(link.device_id),
         }
     )
-    await put_setting(session, SETTING, encrypt(settings, text), actor_id)
-    await put_setting(session, STATUS, "{}", actor_id)
-    await _let_own_sms(session, link.device_id)
+    await put_setting(session, setting, encrypt(settings, text), actor_id)
+    await put_setting(session, status, "{}", actor_id)
+    await _let_own_sms(session, {link.device_id} | _device(other))
 
 
-async def _let_own_sms(session: AsyncSession, device_id: UUID | None) -> None:
-    """Only the phone the photos join is checked against its own SMS."""
+def _device(link: Link | None) -> set[UUID]:
+    return set() if link is None else {link.device_id}
+
+
+async def _let_own_sms(session: AsyncSession, device_ids: set[UUID]) -> None:
+    """Only a phone that photos join is checked against its own SMS."""
     await session.execute(
         update(DeviceRow)
         .where(DeviceRow.own_sms.is_(True))
         .values(own_sms=False)
         .execution_options(synchronize_session=False)
     )
-    if device_id is not None:
+    if device_ids:
         await session.execute(
             update(DeviceRow)
-            .where(DeviceRow.id == device_id)
+            .where(DeviceRow.id.in_(device_ids))
             .values(own_sms=True)
             .execution_options(synchronize_session=False)
         )
 
 
-async def remove_link(session: AsyncSession) -> None:
-    for key in (SETTING, STATUS):
+async def remove_link(
+    session: AsyncSession, settings: Settings, fees: bool = False
+) -> None:
+    other = await load_link(session, settings, not fees)
+    for key in _keys(fees):
         row = await get_setting(session, key)
         if row is not None:
             await session.delete(row)
-    await _let_own_sms(session, None)
+    await _let_own_sms(session, _device(other))
 
 
-async def link_status(session: AsyncSession) -> dict[str, str | None]:
+async def link_status(
+    session: AsyncSession, fees: bool = False
+) -> dict[str, str | None]:
     """When Mashaweer last answered, and what stops it: "key", "plan" (the
     shop's subscription there), "device" (the phone was removed) or "network"."""
-    row = await get_setting(session, STATUS)
+    row = await get_setting(session, _keys(fees)[1])
     value = json.loads(row.value) if row is not None else {}
     return {"last_ok_at": value.get("last_ok_at"), "problem": value.get("problem")}
 
 
-async def _note(database: Database, problem: str | None) -> None:
+async def fee_windows(session: AsyncSession) -> dict[UUID, tuple[datetime, datetime]]:
+    """For each receipt that is a fee's photo: when a bank SMS may back it."""
+    rows = await session.execute(
+        select(
+            ReceiptCandidateRow.id,
+            MashaweerTransferRow.sent_at,
+            MashaweerTransferRow.created_at,
+        )
+        .join(BinaryObjectRow, BinaryObjectRow.id == ReceiptCandidateRow.object_id)
+        .join(
+            MashaweerTransferRow,
+            MashaweerTransferRow.content_hash == BinaryObjectRow.content_hash,
+        )
+        .where(MashaweerTransferRow.fee.is_(True))
+    )
+    sent: dict[UUID, datetime] = {}
+    for candidate_id, sent_at, taken_at in rows.all():
+        try:
+            moment = aware(datetime.fromisoformat(sent_at))
+        except ValueError:
+            moment = aware(taken_at)
+        # The same photo sent twice: the first time is when it was paid.
+        sent[candidate_id] = min(moment, sent.get(candidate_id, moment))
+    return {
+        candidate_id: (moment - FEE_SMS_BEFORE, moment + FEE_SMS_AFTER)
+        for candidate_id, moment in sent.items()
+    }
+
+
+async def _note(database: Database, problem: str | None, fees: bool) -> None:
     async with database.session() as session:
-        if await get_setting(session, SETTING) is None:
+        setting, key = _keys(fees)
+        if await get_setting(session, setting) is None:
             return  # unlinked meanwhile
-        status = await link_status(session)
+        status = await link_status(session, fees)
         if problem is None:
             status["last_ok_at"] = datetime.now(UTC).isoformat()
         status["problem"] = problem
-        await put_setting(session, STATUS, json.dumps(status))
+        await put_setting(session, key, json.dumps(status))
         await session.commit()
 
 
@@ -338,6 +406,7 @@ async def _take(
     client: Client,
     device_id: UUID,
     transfer: Transfer,
+    fees: bool,
 ) -> None:
     """Bring one photo into the company's receipts, and say it is being
     checked, or that Relay had it already for something else."""
@@ -375,6 +444,7 @@ async def _take(
         row.sent_at = transfer.sent_at
         row.content_hash = content_hash
         row.state = state
+        row.fee = fees
         # Written before the import: a run that stops between the two still
         # knows the photo as this order's.
         await session.commit()
@@ -453,20 +523,30 @@ async def follow(
 
 
 async def sync(database: Database, settings: Settings) -> bool:
-    """One pass for the current company: take new photos, then tell what
-    became known about the ones taken before. False when it is not linked."""
+    """One pass for the current company, over each of its links. False when it
+    has none."""
+    linked = False
+    for fees in (False, True):
+        if await _sync_link(database, settings, fees):
+            linked = True
+    return linked
+
+
+async def _sync_link(database: Database, settings: Settings, fees: bool) -> bool:
+    """Take a link's new photos, then tell what became known about the ones
+    taken before. False when there is no such link."""
     async with database.session() as session:
-        link = await load_link(session, settings)
+        link = await load_link(session, settings, fees)
         if link is None:
             return False
         phones = {device_id for device_id, _ in await receipt_phones(session)}
     if link.device_id not in phones:
-        await _note(database, "device")
+        await _note(database, "device", fees)
         return True
     client = Client(link)
     try:
         for transfer in await asyncio.to_thread(client.transfers):
-            await _take(database, settings, client, link.device_id, transfer)
+            await _take(database, settings, client, link.device_id, transfer, fees)
         now = datetime.now(UTC)
         async with database.session() as session:
             await session.execute(
@@ -478,7 +558,8 @@ async def sync(database: Database, settings: Settings) -> bool:
             rows = (
                 await session.scalars(
                     select(MashaweerTransferRow).where(
-                        MashaweerTransferRow.created_at >= now - FOLLOW_FOR
+                        MashaweerTransferRow.created_at >= now - FOLLOW_FOR,
+                        MashaweerTransferRow.fee.is_(fees),
                     )
                 )
             ).all()
@@ -496,11 +577,11 @@ async def sync(database: Database, settings: Settings) -> bool:
         for order_id, sent_at, state, amount in news:
             await _tell(database, client, order_id, sent_at, state, amount)
     except KeyRefused:
-        await _note(database, "key")
+        await _note(database, "key", fees)
     except NotInPlan:
-        await _note(database, "plan")
+        await _note(database, "plan", fees)
     except OSError:
-        await _note(database, "network")
+        await _note(database, "network", fees)
     else:
-        await _note(database, None)
+        await _note(database, None, fees)
     return True

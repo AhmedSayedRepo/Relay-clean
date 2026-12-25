@@ -38,6 +38,9 @@ URL = "/api/v1/settings/mashaweer"
 KEY = "ab" * 32
 HOST = "https://abcdefghijklmnopqrst.supabase.co"
 CODE = f"{HOST}|sb_publishable_test|{KEY}"
+FEES_URL = "/api/v1/settings/mashaweer-fees"
+FEES_KEY = "cd" * 32
+FEES_CODE = f"{HOST}|sb_publishable_test|{FEES_KEY}"
 SENT = "2026-12-23T10:00:00.123456+00:00"
 SMS = "notice: You have received EGP 410.00 via InstaPay"
 
@@ -52,9 +55,14 @@ class FakeMashaweer:
         self.says: str | None = None  # the state it keeps instead
         self.refuses = False
         self.unpaid = False
+        self.admin: FakeMashaweer | None = None  # the fees link's side
 
     def __call__(self, link: mashaweer.Link) -> "FakeMashaweer":
-        assert (link.url, link.secret) == (HOST, KEY)
+        assert link.url == HOST
+        if link.secret == FEES_KEY:
+            assert self.admin is not None
+            return self.admin
+        assert link.secret == KEY
         return self
 
     def check(self) -> None:
@@ -86,6 +94,7 @@ class FakeMashaweer:
 @pytest.fixture
 def shop(monkeypatch) -> FakeMashaweer:
     fake = FakeMashaweer()
+    fake.admin = FakeMashaweer()
     monkeypatch.setattr(mashaweer, "Client", fake)
     return fake
 
@@ -398,3 +407,57 @@ async def test_a_subscription_without_relay_is_shown(client, auth_headers, app, 
     shop.unpaid = False
     await _sync(app)
     assert (await client.get(URL, headers=auth_headers)).json()["problem"] is None
+
+
+async def test_the_fees_link_is_a_second_one(client, auth_headers, app, shop):
+    receipts, bank, _ = await _phones(client, auth_headers)
+    await client.put(URL, headers=auth_headers, json={"code": CODE})
+    assert (await client.get(FEES_URL, headers=auth_headers)).json()["linked"] is False
+    saved = await client.put(
+        FEES_URL,
+        headers=auth_headers,
+        json={"code": FEES_CODE, "device_id": bank["id"]},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["device_id"] == bank["id"]
+    assert FEES_KEY not in saved.text
+    # Each link asks its own side, and both phones are checked against their SMS.
+    fee = shop.admin.send("malformed_reference.png")
+    order = shop.send()
+    await _sync(app)
+    assert shop.answers == [(order, SENT, "checking", None)]
+    assert shop.admin.answers == [(fee, SENT, "checking", None)]
+    async with app.state.database.session() as session:
+        assert UUID(bank["id"]) in await sms_phones_for(session, UUID(bank["id"]))
+    # Unlinking one leaves the other.
+    gone = await client.delete(FEES_URL, headers=auth_headers)
+    assert gone.json()["linked"] is False
+    shown = (await client.get(URL, headers=auth_headers)).json()
+    assert shown["linked"] is True and shown["device_id"] == receipts["id"]
+    async with app.state.database.session() as session:
+        assert UUID(bank["id"]) not in await sms_phones_for(session, UUID(bank["id"]))
+
+
+async def test_a_fee_takes_only_an_sms_near_the_time_it_was_sent(
+    client, auth_headers, app, shop
+):
+    """Many couriers pay the same fee the same day: a photo cannot claim the
+    SMS of a payment made hours before or after it."""
+    _, _, bundle = await _phones(client, auth_headers)
+    saved = await client.put(FEES_URL, headers=auth_headers, json={"code": FEES_CODE})
+    assert saved.status_code == 200, saved.text
+    late = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    fee = shop.admin.send(sent_at=late)
+    await _sync(app)
+    await _send_sms(client, bundle, SMS, _now())
+    await _read(app)
+    await _sync(app)
+    assert shop.admin.answers == [(fee, late, "checking", None)]
+    # The same SMS is free for the fee it was paid for.
+    now = datetime.now(UTC).isoformat()
+    mine = shop.admin.send("malformed_reference.png", sent_at=now)
+    await _sync(app)
+    await _read(app)
+    await _sync(app)
+    assert shop.admin.answers[2:] == [(mine, now, "confirmed", "410.00")]
+    assert shop.answers == []

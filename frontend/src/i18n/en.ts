@@ -206,6 +206,7 @@ export const en = {
     time: "Close at", save: "Save", on: "On: the shift closes by itself", offLabel: "Off: close the shift by hand", saved: "The shift will close every day at {time}.", off: "Automatic closing is off.", saveFailed: "Could not save. Try again.",
   },
   mashaweer: {
+    feesTitle: "Mashaweer fees", feesHint: "Couriers and shops pay you their Mashaweer fees by transfer. They photograph it there, Relay checks it against your bank SMS, and the shift or the subscription starts by itself. Make the code in Mashaweer's admin app: Settings, then Shift fee by transfer.",
     title: "Mashaweer (delivery app)", hint: "A customer pays the courier by InstaPay or a wallet: the courier photographs the transfer in Mashaweer, Relay checks it against the bank SMS, and the order is confirmed there. Make the code in Mashaweer: My account, then Relay.",
     code: "Code from Mashaweer", newCode: "New code (replaces the saved one)", phone: "Photos join the receipts of",
     noPhone: "First add a bank account with the phone that gets the bank's SMS. That one phone is enough.",

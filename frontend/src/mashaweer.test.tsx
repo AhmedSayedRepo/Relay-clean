@@ -48,6 +48,16 @@ describe("the Mashaweer link", () => {
     await waitFor(() => expect(writes).toEqual([{ method: "PUT", body: { code: "code", device_id: "b" } }]));
   });
 
+  it("has a second card for Mashaweer's fees, on its own address", async () => {
+    const writes = serve({});
+    render(<ThemeProvider><I18nProvider><MashaweerCard token="t" fees /></I18nProvider></ThemeProvider>);
+    fireEvent.change(await screen.findByLabelText("Code from Mashaweer"), { target: { value: "code" } });
+    expect(screen.getByRole("heading", { name: "Mashaweer fees" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(vi.mocked(fetch).mock.calls.every(([address]) => String(address).endsWith("/settings/mashaweer-fees"))).toBe(true);
+  });
+
   it("says what is wrong", async () => {
     serve({ linked: true, device_id: "a", problem: "key" }, 409);
     mount();
