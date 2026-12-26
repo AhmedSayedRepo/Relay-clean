@@ -281,6 +281,14 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-soft) 65%, transpa
 .status-dot { width: .42rem; height: .42rem; border-radius: 50%; background: currentColor; }
 .badge.warning { color: var(--warning); background: var(--warning-soft); }.badge.danger { color: var(--danger); background: var(--danger-soft); }.badge.success { color: var(--success); background: var(--success-soft); }
 .sms-why { display: grid; gap: .15rem; } .sms-why small { color: var(--ink-soft); font-size: .78rem; }
+/* Bank SMS: times, names and amounts stay on one line; only the explanations
+   wrap, so a long one can't squeeze the other columns. */
+.sms-table th, .sms-table td, .sms-table .badge { white-space: nowrap; }
+.sms-table .sms-late { display: flex; width: fit-content; margin-block-start: .3rem; }
+.sms-table .sms-delay-row td { white-space: normal; }
+@media (min-width: 681px) {
+  .sms-table .sms-why { white-space: normal; width: max-content; max-width: 18rem; }
+}
 .sms-note { display: block; margin-top: .3rem; font-size: .78rem; color: var(--ink-soft); line-height: 1.4; } .sms-note.free { color: var(--success, #1f7a55); } .sms-note.used { color: var(--warning-ink, #8a5a12); }
 .pager { display: flex; justify-content: flex-end; align-items: center; gap: .55rem; margin-block-start: 1rem; }.pager > span { margin-inline-end: auto; color: var(--ink-soft); }
 .card-list { display: grid; gap: .75rem; }

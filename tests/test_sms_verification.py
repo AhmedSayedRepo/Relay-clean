@@ -320,6 +320,8 @@ NOTICES_IN = (
     "Your transaction of 500.00 EGP from Ahmed was successful",
     "تم تحويل 500 جنيه من أحمد إلى محمد",
     "Ahmed 500 جنيه. إذا لم تكن قمت بهذه العملية اتصل بنا",
+    "You have received a payment of EGP 500",
+    "You have received a payment of 500.00 EGP from Ahmed",
 )
 
 
@@ -335,6 +337,15 @@ def test_an_instapay_notice_of_money_received_is_kept(body):
     parsed = parse_bank_sms(body, "InstaPay")
     assert parsed is not None and parsed.direction == SmsDirection.IN
     assert not is_not_received(body, "InstaPay")
+
+
+def test_a_payment_received_wording_counts_only_from_instapay():
+    body = "You have received a payment of EGP 500"
+    assert parse_bank_sms(body, "CIB") is None
+    assert is_not_received(body, "CIB")
+    asked = "You have received a payment request of EGP 500"
+    assert parse_bank_sms(asked, "InstaPay") is None
+    assert is_not_received(asked, "InstaPay")
 
 
 def test_real_pairs_verify_and_direction_must_match():

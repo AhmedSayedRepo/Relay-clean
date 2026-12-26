@@ -5,6 +5,48 @@ export type ReleaseNote = { version: string; date: string; en: string[]; ar: str
 
 export const releaseNotes: ReleaseNote[] = [
   {
+    version: "1.1.4",
+    date: "2026-12-26",
+    en: [
+      "Light, dark or auto: choose it in Relay Bank SMS and Relay Receipts.",
+      "The language switch in both apps now matches the web console's.",
+    ],
+    ar: [
+      "فاتح أو ليلي أو تلقائي: تقدر تختار في Relay Bank SMS وRelay Receipts.",
+      "زرار اللغة في التطبيقين بقى زي اللي في لوحة الويب.",
+    ],
+  },
+  {
+    version: "1.1.3",
+    date: "2026-12-26",
+    en: [
+      "A new glass look in your company's colours, in the apps and the web console.",
+      "Fingerprint lock in Relay Operator.",
+      "Auto turns dark from 7 in the evening to 6 in the morning.",
+      "Bank SMS: the catch up and InstaPay buttons are clear, and Sync now sits in its own bar.",
+      "Bank SMS table: times, names and amounts stay on one line.",
+      "Dark mode: text in the company colour can be read.",
+      "The InstaPay notice \"You have received a payment\" counts as money received again.",
+      "Bank messages: only money received, each SMS once.",
+      "Mashaweer: a company's admin links the fees, the platform owner any company.",
+      "Mashaweer: a second link for fees paid by transfer, confirmed by the bank SMS.",
+      "Shop bills that only name InstaPay as the payment are hidden.",
+    ],
+    ar: [
+      "شكل زجاجي جديد بألوان شركتك، في التطبيقات ولوحة الويب.",
+      "قفل بالبصمة في Relay Operator.",
+      "«تلقائي» بيقلب ليلي من ٧ بالليل لـ٦ الصبح.",
+      "رسائل البنك: زرارين استرجاع الرسايل وانستاباي بقوا واضحين، و«مزامنة الآن» بقى في شريط لوحده.",
+      "جدول رسائل البنك: الوقت والأسماء والمبالغ كل واحد في سطر.",
+      "الوضع الليلي: الكتابة بلون الشركة بقت مقروءة.",
+      "إشعار انستاباي «You have received a payment» رجع يتحسب فلوس وصلت.",
+      "رسائل البنك: الفلوس اللي وصلت بس، وكل رسالة مرة واحدة.",
+      "مشاوير: أدمن الشركة يربط الرسوم، وصاحب المنصة يربط أي شركة.",
+      "مشاوير: رابط تاني للرسوم المدفوعة بتحويل، وبتتأكد برسالة البنك.",
+      "فواتير المحلات اللي فيها اسم انستاباي كطريقة دفع بس بتتخفي.",
+    ],
+  },
+  {
     version: "1.1.2",
     date: "2026-12-22",
     en: [
@@ -12,8 +54,8 @@ export const releaseNotes: ReleaseNote[] = [
       "Card machine (POS) slips leave Review with their own reason.",
     ],
     ar: [
-      "Say why InstaPay did not confirm a bank SMS; plain phone notes.",
-      "Card machine (POS) slips leave Review with their own reason.",
+      "بيقولك ليه انستاباي ما أكدش رسالة البنك، وملاحظات الموبايل بكلام بسيط.",
+      "إيصالات مكنة POS بتخرج من المراجعة بسببها.",
     ],
   },
   {
@@ -23,7 +65,7 @@ export const releaseNotes: ReleaseNote[] = [
       "Phones report every update attempt and Android's reason; Operator shows a refused install.",
     ],
     ar: [
-      "Phones report every update attempt and Android's reason; Operator shows a refused install.",
+      "الموبايلات بتبلّغ عن كل محاولة تحديث وسبب أندرويد، وRelay Operator بيبيّن لو التثبيت اترفض.",
     ],
   },
   {

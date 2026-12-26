@@ -70,8 +70,9 @@ class MainActivity : ComponentActivity() {
             // The company's look, once the platform owner set one.
             val brand by branding.brand.collectAsStateWithLifecycle()
             val look = remember(brand) { brand?.look() }
-            // Dark from 7 in the evening too, and the navigation bar with it.
-            val dark = rememberAutoDark()
+            // Auto is dark from 7 in the evening too; the navigation bar follows.
+            var theme by remember { mutableStateOf(AppTheme.current(this)) }
+            val dark = AppTheme.isDark(theme, rememberAutoDark())
             LaunchedEffect(dark) {
                 enableEdgeToEdge(
                     statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -90,6 +91,11 @@ class MainActivity : ComponentActivity() {
                         AppLanguage.toggle(this)
                         recreate()
                     },
+                    theme = theme,
+                    chooseTheme = {
+                        AppTheme.choose(this, it)
+                        theme = it
+                    },
                     checks = !updating
                 )
                 UpdatePrompt(BuildConfig.VERSION_NAME) { updating = it }
@@ -102,6 +108,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AgentScreen(
     switchLanguage: () -> Unit,
+    theme: String,
+    chooseTheme: (String) -> Unit,
     checks: Boolean,
     model: AgentViewModel = viewModel()
 ) {
@@ -172,6 +180,8 @@ private fun AgentScreen(
         notice = notice,
         appVersion = BuildConfig.VERSION_NAME,
         switchLanguage = switchLanguage,
+        theme = theme,
+        chooseTheme = chooseTheme,
         batteryRestricted = batteryRestricted,
         actions = AgentActions(
             enroll = model::enroll,

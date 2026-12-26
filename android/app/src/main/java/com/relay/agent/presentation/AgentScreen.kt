@@ -7,6 +7,7 @@ import android.icu.text.RelativeDateTimeFormatter.Direction
 import android.icu.text.RelativeDateTimeFormatter.RelativeUnit
 import android.icu.util.ULocale
 import android.text.format.Formatter
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +49,7 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -76,6 +79,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -95,6 +99,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -249,7 +255,9 @@ fun AgentContent(
     now: Instant = Instant.now(),
     appVersion: String = "",
     switchLanguage: (() -> Unit)? = null,
-    batteryRestricted: Boolean = false
+    batteryRestricted: Boolean = false,
+    theme: String = AppTheme.AUTO,
+    chooseTheme: ((String) -> Unit)? = null
 ) {
     val snackbar = remember { SnackbarHostState() }
     // One snackbar per tap (see AgentViewModel.Notice), the same text again included.
@@ -310,7 +318,7 @@ fun AgentContent(
                     status,
                     now,
                     appVersion,
-                    switchLanguage,
+                    { HeaderSwitches(switchLanguage, theme, chooseTheme) },
                     Modifier.onSizeChanged { headerHeight = it.height }
                 )
                 Column(
@@ -407,12 +415,98 @@ private fun RowScope.CompactCount(value: Long, @StringRes label: Int, alert: Col
     }
 }
 
+/** The web console's two switches: the language, then light, dark or auto. */
+@Composable
+private fun HeaderSwitches(
+    switchLanguage: (() -> Unit)?,
+    theme: String,
+    chooseTheme: ((String) -> Unit)?
+) {
+    if (switchLanguage == null && chooseTheme == null) return
+    val arabic = LocalConfiguration.current.locales[0].language == "ar"
+    Row(
+        Modifier.fillMaxWidth().padding(top = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (switchLanguage != null) {
+            SwitchPill {
+                val toArabic: () -> Unit = { if (!arabic) switchLanguage() }
+                SwitchOption(arabic, stringResource(R.string.language_arabic), toArabic) {
+                    Text("ع", style = MaterialTheme.typography.labelLarge)
+                }
+                val toEnglish: () -> Unit = { if (arabic) switchLanguage() }
+                SwitchOption(!arabic, stringResource(R.string.language_english), toEnglish) {
+                    Text("EN", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        if (chooseTheme != null) {
+            SwitchPill {
+                val light = stringResource(R.string.theme_light)
+                SwitchOption(theme == AppTheme.LIGHT, light, { chooseTheme(AppTheme.LIGHT) }) {
+                    ThemeIcon(R.drawable.ic_sun)
+                }
+                val dark = stringResource(R.string.theme_dark)
+                SwitchOption(theme == AppTheme.DARK, dark, { chooseTheme(AppTheme.DARK) }) {
+                    ThemeIcon(R.drawable.ic_moon)
+                }
+                val auto = stringResource(R.string.theme_auto)
+                SwitchOption(theme == AppTheme.AUTO, auto, { chooseTheme(AppTheme.AUTO) }) {
+                    Text(auto, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeIcon(@DrawableRes icon: Int) {
+    Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
+}
+
+@Composable
+private fun SwitchPill(options: @Composable RowScope.() -> Unit) {
+    val on = LocalRelayColors.current.onHeader
+    Row(
+        Modifier
+            .background(on.copy(alpha = 0.12f), CircleShape)
+            .border(1.dp, on.copy(alpha = 0.24f), CircleShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        content = options
+    )
+}
+
+/** One choice in a pill; the chosen one is filled. */
+@Composable
+private fun SwitchOption(
+    chosen: Boolean,
+    name: String,
+    choose: () -> Unit,
+    label: @Composable () -> Unit
+) {
+    val on = LocalRelayColors.current.onHeader
+    val tint = if (chosen) LocalGlass.current.header.last() else on
+    Box(
+        Modifier
+            .clip(CircleShape)
+            .background(if (chosen) on else Color.Transparent)
+            .selectable(selected = chosen, role = Role.RadioButton, onClick = choose)
+            .semantics { contentDescription = name }
+            .defaultMinSize(minWidth = 40.dp, minHeight = 36.dp)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        CompositionLocalProvider(LocalContentColor provides tint, content = label)
+    }
+}
+
 @Composable
 private fun Header(
     status: AgentStatus,
     now: Instant,
     appVersion: String,
-    switchLanguage: (() -> Unit)?,
+    switches: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val relay = LocalRelayColors.current
@@ -469,12 +563,8 @@ private fun Header(
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
-            if (switchLanguage != null) {
-                TextButton(onClick = switchLanguage) {
-                    Text(stringResource(R.string.other_language), color = relay.onHeader)
-                }
-            }
         }
+        switches()
         // Which phone this is (its name in Relay), so a cashier can tell
         // the phones apart at a glance.
         val name = status.deviceName

@@ -139,6 +139,11 @@ _NOT_A_CREDIT = re.compile(
     r"استلام\s+(?:دفعتك|سدادك|المستفيد)|(?:إضافة|اضافة)\s+(?:رسوم|مصاريف|مستفيد)",
     re.I | re.S,
 )
+# InstaPay's own notice says "You have received a payment" for money that came
+# in. A bank SMS saying so may be about a bill the person paid.
+_NOTICE_PAYMENT_IN = re.compile(
+    r"\breceived\s+a\s+payment\b(?!\s+(?:request|reminder))", re.I
+)
 # The transfer itself did not go through.
 _FAILED = re.compile(
     r"\b(?:transfer|amount|refund|deposit)\b(?:[^.]|\.\d){0,40}"
@@ -237,9 +242,11 @@ def _amounts(text: str, patterns: Sequence[re.Pattern[str]] = _AMOUNTS) -> set[D
     return found
 
 
-def _not_arrived(text: str) -> bool:
+def _not_arrived(text: str, sender: str | None) -> bool:
     if _FAILED.search(text):
         return True
+    if sender == INSTAPAY_SENDER:
+        text = _NOTICE_PAYMENT_IN.sub("received", text)
     other, credit = _NOT_A_CREDIT.search(text), _IN_WORDS.search(text)
     return other is not None and (credit is None or other.start() <= credit.start())
 
@@ -335,7 +342,7 @@ def parse_bank_sms(body: str, sender: str | None = None) -> ParsedSms | None:
         return None
     text = body.translate(_DIGITS)
     parsed = _parse_ipn(text)
-    if parsed is None and _not_arrived(text):
+    if parsed is None and _not_arrived(text, sender):
         return None
     if sender == INSTAPAY_SENDER and _NOTICE_THEIRS.search(text):
         return _parse_notice(text)
@@ -369,7 +376,7 @@ def is_not_received(body: str, sender: str | None = None) -> bool:
     if parsed is not None:
         return parsed.direction == SmsDirection.OUT
     text = body.translate(_DIGITS)
-    if _not_arrived(text):
+    if _not_arrived(text, sender):
         return True
     credit, took = _IN_WORDS.search(text), _TOOK.search(text)
     if credit is not None:

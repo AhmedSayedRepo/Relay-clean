@@ -89,7 +89,14 @@ class AgentScreenScreenshotTest {
     ) {
         compose.setContent {
             RelayTheme(dark = dark) {
-                AgentContent(status, actions, now = now, appVersion = "0.4.0")
+                AgentContent(
+                    status,
+                    actions,
+                    now = now,
+                    appVersion = "0.4.0",
+                    switchLanguage = {},
+                    chooseTheme = {}
+                )
             }
         }
         compose.waitForIdle()

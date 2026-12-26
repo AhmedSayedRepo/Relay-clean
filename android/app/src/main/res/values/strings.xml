@@ -101,7 +101,11 @@
     <string name="scan_qr">Scan QR code</string>
     <string name="or_type_code">Or type the code from the Relay website</string>
     <string name="scan_unavailable">The camera scanner isn’t available on this phone. Type the code instead.</string>
-    <string name="other_language">العربية</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_auto">Auto</string>
+    <string name="language_arabic" translatable="false">العربية</string>
+    <string name="language_english" translatable="false">English</string>
     <string name="update_title">Update available</string>
     <string name="update_body_short">Relay is updating itself to the new version. Your settings and queued receipts stay.</string>
     <string name="update_allow_button">Allow installs</string>
