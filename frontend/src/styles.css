@@ -938,7 +938,11 @@ td button, td .row-actions a, td select { min-height: 2rem; padding: .25rem .7re
 @media (max-width: 680px) {
   .page-heading { flex-direction: row; flex-wrap: wrap; align-items: center; gap: .5rem; }
   .page-heading > div:first-child { flex: 1 1 100%; }
-  .heading-actions { justify-content: flex-start; }
+  .heading-actions { justify-content: flex-start; flex: 1 1 100%; min-width: 0; }
+  /* A phone's status can be long ("not connected since ..."): it goes on its
+     own line and wraps, so the page never scrolls sideways. */
+  .phone-status { min-width: 0; }
+  .phone-status .badge { white-space: normal; }
   .range-row.has-search > .range-search { flex: 1 1 100%; }
   .filter-bar > label:not(.checkbox) { flex: 1 1 calc(50% - .5rem); min-width: 0; }
   .filter-bar > label:not(.checkbox) > input, .filter-bar > label:not(.checkbox) > select { flex: 1; min-width: 0; }
