@@ -1,3 +1,5 @@
+import { appBridge } from "./appBridge";
+
 /** A company's look in the portal: its logo and one main colour. The colour
  * is made dark enough for white text (and darker still in dark mode), so any
  * colour the platform owner picks stays readable. */
@@ -75,6 +77,8 @@ export function applyBranding(color: string | null, extras: Extras = {}) {
   const values = base ? shades(base, extras) : null;
   for (const key of ["--company-brand", "--company-brand-2", "--company-brand-dark", "--company-brand-2-dark", "--company-glow", "--company-text"]) root.style.removeProperty(key);
   delete root.dataset.text;
+  // The Operator app's own screens wear the same colour.
+  try { appBridge()?.brand?.(values?.["--company-brand"] ?? "", values?.["--company-text"] ?? ""); } catch { /* app without it */ }
   if (!values) { delete root.dataset.branded; return; }
   for (const [key, value] of Object.entries(values)) root.style.setProperty(key, value);
   root.dataset.branded = "true";

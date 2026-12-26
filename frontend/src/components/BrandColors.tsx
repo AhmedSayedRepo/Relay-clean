@@ -36,7 +36,7 @@ export function BrandColors({ value, onChange, name, logo, disabled }: { value: 
     <ColorRow label={c.text} value={value.text} presets={TEXT_PRESETS} auto={c.auto} fallback="#ffffff" disabled={disabled} onChange={(text) => onChange({ ...value, text })} />
     {textOk ? <p className="hint">{c.textHint}</p> : <p className="status error" role="alert">{c.unreadable}</p>}
     <h3>{g.preview}</h3>
-    <div className="brand-preview" style={{ background: look?.["--company-brand"] ?? RELAY_COLOR, color: (textOk && value.text) || "#fff", ...(glow ? { "--preview-glow": glow } : {}) } as CSSProperties}>
+    <div className="brand-preview" style={{ backgroundColor: look?.["--company-brand"] ?? RELAY_COLOR, color: (textOk && value.text) || "#fff", ...(glow ? { "--preview-glow": glow } : {}) } as CSSProperties}>
       {logo ? <img className="company-logo" src={logo} alt="" /> : <RelayMark size={38} />}
       <strong><bdi>{name}</bdi></strong>{glow && <i className="preview-dot" aria-hidden="true" />}<span>{g.button}</span></div>
   </>;

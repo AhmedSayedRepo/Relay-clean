@@ -71,6 +71,11 @@ class Settings(BaseSettings):
     # for the new server to settle.
     app_update_delay_seconds: int = Field(default=60, ge=0, le=86400)
     cors_origins: list[str] = Field(default_factory=list)
+    # The Mashaweer projects a link request may name. A link from anywhere else
+    # is refused, so a made-up one cannot point this server somewhere.
+    mashaweer_urls: list[str] = Field(
+        default_factory=lambda: ["https://xsruopliktoktcixeeqe.supabase.co"]
+    )
     # Account recovery by email is optional; recovery codes always work.
     operator_public_url: str | None = Field(default=None, max_length=200)
     password_reset_minutes: int = Field(default=15, ge=5, le=60)

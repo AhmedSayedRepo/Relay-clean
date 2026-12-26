@@ -3,11 +3,12 @@ InstaPay bank SMS came without InstaPay's notification."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, available_timezones
 
 import pytest
 from httpx import AsyncClient
 
+from relay.infrastructure.config import Settings
 from tests.test_events import event, headers, provision
 
 BATCH = "/api/v1/device/events/batch"
@@ -25,6 +26,19 @@ STOPPED = {
         "instapay_connected": True,
     },
 }
+
+
+@pytest.fixture
+def settings(settings: Settings) -> Settings:
+    """Make it local noon now. These tests send SMS from hours ago and read
+    today's, so a run just after midnight would otherwise miss them."""
+    now = datetime.now(UTC)
+    noon = next(
+        name
+        for name in sorted(available_timezones())
+        if now.astimezone(ZoneInfo(name)).hour == 12
+    )
+    return settings.model_copy(update={"receipt_timezone": noon})
 
 
 async def send(

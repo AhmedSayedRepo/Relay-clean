@@ -48,13 +48,34 @@ describe("the Mashaweer link", () => {
     await waitFor(() => expect(writes).toEqual([{ method: "PUT", body: { code: "code", device_id: "b" } }]));
   });
 
+  it("has a second card for Mashaweer's fees, on its own address", async () => {
+    const writes = serve({});
+    render(<ThemeProvider><I18nProvider><MashaweerCard token="t" fees /></I18nProvider></ThemeProvider>);
+    fireEvent.change(await screen.findByLabelText("Code from Mashaweer"), { target: { value: "code" } });
+    expect(screen.getByRole("heading", { name: "Mashaweer fees" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(vi.mocked(fetch).mock.calls.every(([address]) => String(address).endsWith("/settings/mashaweer-fees"))).toBe(true);
+  });
+
+  it("shows the fees card to a company's admin only once it is linked there", async () => {
+    serve({});
+    const { container } = render(<ThemeProvider><I18nProvider><MashaweerCard token="t" fees linkedOnly /></I18nProvider></ThemeProvider>);
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(container.querySelector("form")).toBeNull();
+    cleanup();
+    serve({ linked: true, device_id: "a" });
+    render(<ThemeProvider><I18nProvider><MashaweerCard token="t" fees linkedOnly /></I18nProvider></ThemeProvider>);
+    expect(await screen.findByRole("heading", { name: "Mashaweer fees" })).toBeInTheDocument();
+  });
+
   it("says what is wrong", async () => {
     serve({ linked: true, device_id: "a", problem: "key" }, 409);
     mount();
-    expect(await screen.findByText(/no longer accepts this code/)).toBeInTheDocument();
+    expect(await screen.findByText(/no longer accepts this link/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("New code (replaces the saved one)"), { target: { value: "code" } });
     fireEvent.click(screen.getByRole("button", { name: "Link" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Mashaweer refused the code. Make a new one there.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Mashaweer refused the code. Link again from the Mashaweer app.");
   });
 
   it("says when the shop's subscription there is without Relay", async () => {
