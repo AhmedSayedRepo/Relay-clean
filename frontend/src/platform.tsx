@@ -59,12 +59,12 @@ export function PlatformPage({ token }: { token: string }) {
 
 function Companies({ token, items, loading, error, reload }: { token: string; items?: PlatformCompany[]; loading: boolean; error: string; reload: () => void }) {
   const { locale, messages: m } = useI18n(); const p = m.platform;
-  const [adding, setAdding] = useState(false); const [busy, setBusy] = useState(""); const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [adding, setAdding] = useState(false); const [busy, setBusy] = useState(""); const [notice, setNotice] = useState<{ text: string; error: boolean; company?: string } | null>(null);
   const [open, setOpen] = useState("");
   async function membership(company: PlatformCompany) {
     const name = locale === "ar" ? company.name_ar || company.name : company.name;
     if (!window.confirm(formatMessage(company.member ? p.leaveConfirm : p.joinConfirm, { name }))) return;
-    setBusy(company.id);
+    setBusy(company.id); setNotice(null);
     try {
       await api(`/platform/companies/${company.id}/membership`, token, { method: company.member ? "DELETE" : "POST" });
       // The server refuses a company its person has left, so stop asking for it.
@@ -74,7 +74,7 @@ function Companies({ token, items, loading, error, reload }: { token: string; it
     } catch (failure) {
       const reason = failure instanceof ApiError ? failure.message : "";
       const text = reason === "This is your only company." ? p.onlyCompany : reason === "This company has no other admin." ? p.noOtherAdmin : reason === "Resume this company first." ? p.resumeFirst : p.failed;
-      setNotice({ text, error: true }); setBusy("");
+      setNotice({ text, error: true, company: company.id }); setBusy("");
     }
   }
   async function toggle(company: PlatformCompany) {
@@ -82,12 +82,12 @@ function Companies({ token, items, loading, error, reload }: { token: string; it
     if (company.status === "ACTIVE" && !window.confirm(formatMessage(p.suspendConfirm, { name }))) return;
     setBusy(company.id);
     try { await api("/platform/companies/" + company.id, token, { method: "PATCH", body: JSON.stringify({ status: company.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE" }) }); reload(); }
-    catch { setNotice({ text: p.failed, error: true }); } finally { setBusy(""); }
+    catch { setNotice({ text: p.failed, error: true, company: company.id }); } finally { setBusy(""); }
   }
   return <>
     <div className="platform-bar"><button type="button" onClick={() => { setAdding((value) => !value); setNotice(null); }} aria-expanded={adding}><Icon name="plus" size={18} />{p.add}</button></div>
     {adding && <AddCompany token={token} done={(text) => { setAdding(false); setNotice({ text, error: false }); reload(); }} cancel={() => setAdding(false)} />}
-    {notice && <p className={"status" + (notice.error ? " error" : "")} role="status">{notice.text}</p>}
+    {notice && !notice.company && <p className={"status" + (notice.error ? " error" : "")} role="status">{notice.text}</p>}
     <Status loading={loading && !items} error={error} />
     <ul className="company-grid">{(items ?? []).map((company) => <li key={company.id} className={"panel company-card" + (company.status === "SUSPENDED" ? " paused" : "")}>
       <div className="company-head"><span className="company-icon" aria-hidden="true"><Icon name="company" size={20} /></span>
@@ -109,6 +109,7 @@ function Companies({ token, items, loading, error, reload }: { token: string; it
         <button type="button" className="quiet-button" aria-expanded={open === "set:" + company.id} onClick={() => setOpen(open === "set:" + company.id ? "" : "set:" + company.id)}>{m.companySettings.button}</button>
         {(company.member || company.status === "ACTIVE") && <button type="button" className="quiet-button" disabled={busy === company.id} onClick={() => void membership(company)}>{company.member ? p.leaveSelf : p.joinSelf}</button>}
         <button type="button" className={company.status === "ACTIVE" ? "quiet-button danger-text" : ""} disabled={busy === company.id} onClick={() => void toggle(company)}>{company.status === "ACTIVE" ? p.suspend : p.resume}</button></div>
+      {notice?.company === company.id && <p className="status error" role="alert">{notice.text}</p>}
       {open === company.id && <SubscriptionPanel token={token} company={company} done={reload} />}
       {open === "look:" + company.id && <BrandingPanel token={token} company={company} />}
       {open === "set:" + company.id && <CompanySettingsPanel token={token} company={company} />}
