@@ -4,6 +4,7 @@ import { api, ApiError } from "./api";
 import { Icon } from "./components/Brand";
 import { fitLogo, type Branding } from "./branding";
 import { BrandColors, colorsOk } from "./components/BrandColors";
+import { chooseCompany, currentCompany } from "./company";
 import { PageHeading, Status } from "./components/Layout";
 import { contextHelp } from "./help/topics";
 import { useApi } from "./hooks";
@@ -15,6 +16,8 @@ export type PlatformCompany = {
   id: string; name: string; name_ar: string | null; status: "ACTIVE" | "SUSPENDED"; created_at: string;
   owner_email: string | null; owner_pending: boolean; branches: number; devices: number; users: number; receipts_month: number; last_activity: string | null;
   plan: { id: string; name: string } | null; paid_until: string | null; billing: Billing; stops_on: string | null; billing_active?: boolean;
+  /** The platform owner is in this company. */
+  member?: boolean;
 };
 /** none: no plan (unlimited, never ends); due: ends within 7 days; grace: ended, stops on stops_on. */
 export type Billing = "none" | "active" | "due" | "grace" | "stopped";
@@ -58,6 +61,22 @@ function Companies({ token, items, loading, error, reload }: { token: string; it
   const { locale, messages: m } = useI18n(); const p = m.platform;
   const [adding, setAdding] = useState(false); const [busy, setBusy] = useState(""); const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [open, setOpen] = useState("");
+  async function membership(company: PlatformCompany) {
+    const name = locale === "ar" ? company.name_ar || company.name : company.name;
+    if (!window.confirm(formatMessage(company.member ? p.leaveConfirm : p.joinConfirm, { name }))) return;
+    setBusy(company.id);
+    try {
+      await api(`/platform/companies/${company.id}/membership`, token, { method: company.member ? "DELETE" : "POST" });
+      // The server refuses a company its person has left, so stop asking for it.
+      if (company.member && currentCompany() === company.id) chooseCompany(null);
+      // The company list in the header is read when the portal opens.
+      window.location.reload();
+    } catch (failure) {
+      const reason = failure instanceof ApiError ? failure.message : "";
+      const text = reason === "This is your only company." ? p.onlyCompany : reason === "This company has no other admin." ? p.noOtherAdmin : reason === "Resume this company first." ? p.resumeFirst : p.failed;
+      setNotice({ text, error: true }); setBusy("");
+    }
+  }
   async function toggle(company: PlatformCompany) {
     const name = locale === "ar" ? company.name_ar || company.name : company.name;
     if (company.status === "ACTIVE" && !window.confirm(formatMessage(p.suspendConfirm, { name }))) return;
@@ -88,6 +107,7 @@ function Companies({ token, items, loading, error, reload }: { token: string; it
       <div className="company-actions"><button type="button" className="quiet-button" aria-expanded={open === company.id} onClick={() => setOpen(open === company.id ? "" : company.id)}>{m.billing.subscription}</button>
         <button type="button" className="quiet-button" aria-expanded={open === "look:" + company.id} onClick={() => setOpen(open === "look:" + company.id ? "" : "look:" + company.id)}>{m.branding.look}</button>
         <button type="button" className="quiet-button" aria-expanded={open === "set:" + company.id} onClick={() => setOpen(open === "set:" + company.id ? "" : "set:" + company.id)}>{m.companySettings.button}</button>
+        {(company.member || company.status === "ACTIVE") && <button type="button" className="quiet-button" disabled={busy === company.id} onClick={() => void membership(company)}>{company.member ? p.leaveSelf : p.joinSelf}</button>}
         <button type="button" className={company.status === "ACTIVE" ? "quiet-button danger-text" : ""} disabled={busy === company.id} onClick={() => void toggle(company)}>{company.status === "ACTIVE" ? p.suspend : p.resume}</button></div>
       {open === company.id && <SubscriptionPanel token={token} company={company} done={reload} />}
       {open === "look:" + company.id && <BrandingPanel token={token} company={company} />}
