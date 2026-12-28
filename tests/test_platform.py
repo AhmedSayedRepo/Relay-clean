@@ -3,11 +3,12 @@ suspends companies; invites create accounts or add people to companies."""
 
 import re
 from typing import Any
+from uuid import UUID
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 
 from relay.infrastructure.models import UserRow
-from relay.infrastructure.tenancy import DEFAULT_TENANT_ID
+from relay.infrastructure.tenancy import DEFAULT_TENANT_ID, MembershipRow
 from tests.conftest import ADMIN_EMAIL, ADMIN_PASSWORD
 
 PASSWORD = "A-new-owner-password-42!"
@@ -354,3 +355,99 @@ async def test_sign_up_request_email_is_designed_and_bidi_safe(
     assert "اولاد على" in receipt.body and "(" not in receipt.body
     assert receipt.html is not None and "اولاد على" in receipt.html
     assert "#/platform" not in receipt.html and "#/platform" not in receipt.body
+
+
+async def _invited_company(client: Any, headers: dict[str, str]) -> str:
+    added = await client.post(
+        "/api/v1/platform/companies",
+        headers=headers,
+        json={"name": "Sweet Corner", "owner_email": "mona@sweet.eg"},
+    )
+    assert added.status_code == 201, added.text
+    return str(added.json()["id"])
+
+
+async def _listed(client: Any, headers: dict[str, str], company: str) -> Any:
+    listed = await client.get("/api/v1/platform/companies", headers=headers)
+    return next(item for item in listed.json()["items"] if item["id"] == company)
+
+
+async def test_the_owner_adds_and_removes_themselves(app, client, auth_headers):
+    outbox = await _owner(app)
+    company = await _invited_company(client, auth_headers)
+    place = f"/api/v1/platform/companies/{company}/membership"
+    assert (await _listed(client, auth_headers, company))["member"] is False
+
+    # Twice does no harm.
+    for _ in range(2):
+        assert (await client.post(place, headers=auth_headers)).status_code == 204
+    assert (await _listed(client, auth_headers, company))["member"] is True
+    inside = {**auth_headers, "X-Relay-Tenant": company}
+    me = (await client.get("/api/v1/auth/me", headers=inside)).json()
+    assert me["company_id"] == company
+    assert me["role"] == "ADMIN"
+
+    # Nobody joined yet and the invite is waiting: back to how it was.
+    assert (await client.delete(place, headers=auth_headers)).status_code == 204
+    assert (await client.delete(place, headers=auth_headers)).status_code == 204
+    assert (await _listed(client, auth_headers, company))["member"] is False
+    refused = await client.get("/api/v1/auth/me", headers=inside)
+    assert refused.status_code == 403
+
+    # With the company's own admin in it, the owner comes and goes.
+    token = outbox.token("mona@sweet.eg")
+    accepted = await client.post(
+        f"/api/v1/invites/{token}/accept", json={"password": PASSWORD}
+    )
+    assert accepted.status_code == 204, accepted.text
+    assert (await client.post(place, headers=auth_headers)).status_code == 204
+    assert (await client.delete(place, headers=auth_headers)).status_code == 204
+    listed = await _listed(client, auth_headers, company)
+    assert listed["member"] is False and listed["users"] == 1
+
+
+async def test_leaving_never_leaves_nobody_in_charge(app, client, auth_headers):
+    await _owner(app)
+    company = await _invited_company(client, auth_headers)
+    place = f"/api/v1/platform/companies/{company}/membership"
+    assert (await client.post(place, headers=auth_headers)).status_code == 204
+
+    # The default company is the only other one; it has no admin but the owner.
+    home = f"/api/v1/platform/companies/{DEFAULT_TENANT_ID}/membership"
+    alone = await client.delete(home, headers=auth_headers)
+    assert alone.status_code == 409, alone.text
+
+    # The owner's only company cannot be left.
+    async with app.state.database.session() as session:
+        await session.execute(
+            delete(MembershipRow).where(MembershipRow.tenant_id == UUID(company))
+        )
+        await session.commit()
+    only = await client.delete(home, headers=auth_headers)
+    assert only.status_code == 409
+    assert "only company" in only.text
+
+
+async def test_only_the_owner_joins_and_not_a_suspended_company(
+    app, client, auth_headers
+):
+    await _owner(app)
+    company = await _invited_company(client, auth_headers)
+    place = f"/api/v1/platform/companies/{company}/membership"
+    paused = await client.patch(
+        f"/api/v1/platform/companies/{company}",
+        headers=auth_headers,
+        json={"status": "SUSPENDED"},
+    )
+    assert paused.status_code == 200
+    assert (await client.post(place, headers=auth_headers)).status_code == 409
+
+    async with app.state.database.session() as session:
+        await session.execute(
+            update(UserRow)
+            .where(UserRow.email == ADMIN_EMAIL)
+            .values(platform_admin=False)
+        )
+        await session.commit()
+    assert (await client.post(place, headers=auth_headers)).status_code == 403
+    assert (await client.delete(place, headers=auth_headers)).status_code == 403

@@ -184,7 +184,12 @@ async def usage(session: AsyncSession, company: UUID) -> dict[str, int]:
         select(func.count())
         .select_from(MembershipRow)
         .join(UserRow, UserRow.id == MembershipRow.user_id)
-        .where(MembershipRow.tenant_id == company, UserRow.deleted_at.is_(None))
+        .where(
+            MembershipRow.tenant_id == company,
+            UserRow.deleted_at.is_(None),
+            # The platform owner takes none of the company's paid places.
+            UserRow.platform_admin.is_(False),
+        )
     )
     return {"devices": devices or 0, "branches": branches or 0, "users": users or 0}
 

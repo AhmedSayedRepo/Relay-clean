@@ -57,6 +57,7 @@ from relay.infrastructure.platform import (
     PENDING,
     PLATFORM_EMAIL_ID,
     REJECTED,
+    InviteRow,
     PlatformEmailRow,
     SignupRequestRow,
     companies_overview,
@@ -81,6 +82,7 @@ from relay.infrastructure.tenancy import (
     TenantRow,
     across_companies,
     bind_company,
+    tenants_of,
 )
 from relay.presentation.dependencies import (
     AuthenticatedUser,
@@ -139,9 +141,16 @@ class CompanyStatus(InputModel):
 
 
 @router.get("/companies")
-async def list_companies(request: Request, uow: Uow) -> dict[str, Any]:
+async def list_companies(request: Request, uow: Uow, owner: Owner) -> dict[str, Any]:
     zone = ZoneInfo(cast(Settings, request.app.state.settings).receipt_timezone)
-    return {"items": await companies_overview(uow.session, zone)}
+    items = await companies_overview(uow.session, zone)
+    mine = {
+        str(company)
+        for company in await uow.session.scalars(
+            select(MembershipRow.tenant_id).where(MembershipRow.user_id == owner.id)
+        )
+    }
+    return {"items": [item | {"member": item["id"] in mine} for item in items]}
 
 
 async def _invite(
@@ -201,8 +210,6 @@ async def invite_again(
 ) -> dict[str, str]:
     """Send the company's invite again, to the same or another address. Only
     the newest link works: earlier ones still waiting stop at once."""
-    from relay.infrastructure.platform import InviteRow
-
     company = await _company(uow, company_id)
     mailer = await _mailer(request, uow)
     if mailer is None:
@@ -246,6 +253,66 @@ async def change_company(
     company.suspended_reason = "manual" if body.status == "SUSPENDED" else None
     await uow.commit()
     return {"id": str(company.id), "status": company.status}
+
+
+# The platform owner's own place in a company. Neither route names a person, so
+# nobody else's access can be given or taken away through them.
+@router.post(
+    "/companies/{company_id}/membership", status_code=status.HTTP_204_NO_CONTENT
+)
+async def join_company(company_id: UUID, uow: Uow, owner: Owner) -> None:
+    """The platform owner adds themselves to a company, as its admin."""
+    company = await _company(uow, company_id)
+    if company.status != "ACTIVE":
+        raise Conflict("Resume this company first.")
+    await join(uow.session, owner.id, company.id)
+    await uow.commit()
+
+
+@router.delete(
+    "/companies/{company_id}/membership", status_code=status.HTTP_204_NO_CONTENT
+)
+async def leave_company(company_id: UUID, uow: Uow, owner: Owner) -> None:
+    """The platform owner takes themselves out of a company. Their account and
+    the platform stay theirs, and the company keeps someone who can run it."""
+    # Locked, so that two changes at once cannot both pass the checks below.
+    if await uow.session.get(TenantRow, company_id, with_for_update=True) is None:
+        raise NotFound("Company not found.")
+    membership = await uow.session.get(MembershipRow, (owner.id, company_id))
+    if membership is None:
+        return
+    if set(await tenants_of(uow.session, owner.id)) <= {company_id}:
+        # Signing in needs a company to work for.
+        raise Conflict("This is your only company.")
+    others = (
+        await uow.session.execute(
+            select(UserRow.role, UserRow.is_active)
+            .join(MembershipRow, MembershipRow.user_id == UserRow.id)
+            .where(
+                MembershipRow.tenant_id == company_id,
+                UserRow.id != owner.id,
+                UserRow.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    if not any(role == Role.ADMIN.value and active for role, active in others):
+        # A company nobody has joined yet, with its owner's invite waiting,
+        # goes back to how it was.
+        if others or not await _invite_waiting(uow, company_id):
+            raise Conflict("This company has no other admin.")
+    await uow.session.delete(membership)
+    await uow.commit()
+
+
+async def _invite_waiting(uow: SqlUnitOfWork, company_id: UUID) -> bool:
+    found = await uow.session.scalar(
+        select(InviteRow.id).where(
+            InviteRow.tenant_id == company_id,
+            InviteRow.accepted_at.is_(None),
+            InviteRow.expires_at > datetime.now(UTC),
+        )
+    )
+    return found is not None
 
 
 def _request_view(row: SignupRequestRow) -> dict[str, Any]:

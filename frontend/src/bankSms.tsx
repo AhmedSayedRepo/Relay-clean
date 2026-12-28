@@ -12,6 +12,7 @@ import { Bidi } from "./components/Product";
 import { ConnectionLog } from "./connectionLog";
 import { contextHelp } from "./help/topics";
 import { useApi } from "./hooks";
+import { MatchMark, Rolled } from "./motion";
 import { formatMessage, useI18n } from "./i18n";
 import type { Json, Page } from "./types";
 import { DelayDetail, duration, instapayWhy, type SmsDelay } from "./smsDelay";
@@ -27,7 +28,7 @@ export function BankSms({ token }: { token: string }) {
   const [device, setDevice] = usePersisted("sms.device", ""); const [status, setStatus] = usePersisted("sms.status", ""); const [offset, setOffset] = usePersisted("sms.offset", 0); const limit = 50;
   const [search, setSearch] = usePersisted("sms.search", ""); const [field, setField] = usePersisted<SearchField>("sms.searchField", "all");
   const filters = { ...range, device_id: device || undefined, search: search.trim() || undefined, search_field: search.trim() ? field : undefined };
-  const { data, error, loading } = useApi<BankSmsPage>("/bank-sms" + query({ ...filters, status: status || undefined, limit, offset }), token, true);
+  const { data, before, error, loading } = useApi<BankSmsPage>("/bank-sms" + query({ ...filters, status: status || undefined, limit, offset }), token, true);
   const phones = useApi<Page<Record<string, Json>>>("/operations/devices?limit=100", token, true).data?.items ?? [];
   // SMS phones check in every 15 minutes: two missed check-ins (30 minutes) count as not connected.
   const smsPhones = phones.filter((item) => { const settings = item.configuration; return typeof settings === "object" && settings !== null && !Array.isArray(settings) && (settings as Record<string, Json>).sms_enabled === true; });
@@ -46,6 +47,12 @@ export function BankSms({ token }: { token: string }) {
   const reset = (apply: () => void) => { apply(); setOffset(0); };
   const [opened, setOpened] = useState("");
   useOnPeriodChange(periodKey, () => setOffset(0));
+  // What the last quiet refresh brought. Only on the first page: on a later one a new
+  // SMS just pushes older rows along, and a row filling the bottom is not new.
+  const seen = before && offset === 0 ? new Map(before.items.map((item) => [item.event_id, item.status])) : null;
+  const oldest = before && before.items.length >= limit ? Math.min(...before.items.map((item) => Date.parse(item.occurred_at))) : -Infinity;
+  const arrived = (row: BankSmsRow) => seen !== null && !seen.has(row.event_id) && Date.parse(row.occurred_at) >= oldest;
+  const confirmed = (row: BankSmsRow) => row.status === "MATCHED" && (arrived(row) || (seen?.has(row.event_id) === true && seen.get(row.event_id) !== "MATCHED"));
   // Phone status beside the title; search and every filter in one strip.
   return <section><PageHeading title={m.pages.bankSms[0]} description={m.pages.bankSms[1]} help={contextHelp.devices} actions={phones.length > 0 ? <><ConnectionLog token={token} phones={phones.map((item) => ({ id: String(item.id), name: String(item.name ?? ""), sms: smsPhones.includes(item) }))} />{smsPhones.length > 0 && <div className="phone-status" title={b.connectionHint}>{smsPhones.map((item) => { const state = connection(item.last_seen_at); return <span key={String(item.id)} className={"badge " + (state.on ? "success" : "danger")}>{String(item.name ?? "")}: {state.text}</span>; })}</div>}</> : undefined} />
     <div className="panel toolbar"><PeriodBar token={token}><FilterMenu total={data?.total} search={<SearchBar value={search} onChange={(v) => reset(() => setSearch(v))} field={field} onField={(f) => reset(() => setField(f))} fields={["amount", "name", "device"]} />} fields={[
@@ -54,18 +61,18 @@ export function BankSms({ token }: { token: string }) {
     ]} /></PeriodBar>
       <p className="hint">{b.hint}</p></div>
     {data && <div className="metric-grid strip">
-      {(["MATCHED", "UNUSED", "NO_AMOUNT"] as const).map((key) => <FilterCard key={key} tone={cardTone[key]} label={labels[key]} value={<Bidi>{Number(data.counts?.[key]) || 0}</Bidi>} active={status === key} onPick={() => reset(() => setStatus(status === key ? "" : key))} />)}
+      {(["MATCHED", "UNUSED", "NO_AMOUNT"] as const).map((key) => <FilterCard key={key} tone={cardTone[key]} label={labels[key]} value={<Bidi><Rolled value={Number(data.counts?.[key]) || 0} was={before ? Number(before.counts?.[key]) || 0 : null} /></Bidi>} active={status === key} onPick={() => reset(() => setStatus(status === key ? "" : key))} />)}
       <FilterCard tone="money review" label={b.unusedMoney} value={<Bidi>{(data.unused_totals ?? []).map((item) => money(item.amount, item.currency)).join(" · ") || "0"}</Bidi>} active={status === "UNUSED"} onPick={() => reset(() => setStatus(status === "UNUSED" ? "" : "UNUSED"))} />
     </div>}
     <Status loading={loading} error={error} empty={data?.total === 0} emptyMessage={b.empty} />
-    {data && data.total > 0 && <div className="table-wrap"><table><thead><tr><th>{b.time}</th><th>{b.phone}</th><th>{b.sender}</th><th>{b.source}</th><th>{b.amount}</th><th>{b.status}</th><th>{b.receipt}</th></tr></thead><tbody>{data.items.map((row) => <Fragment key={row.event_id}><tr>
+    {data && data.total > 0 && <div className="table-wrap"><table className="sms-table"><thead><tr><th>{b.time}</th><th>{b.phone}</th><th>{b.sender}</th><th>{b.source}</th><th>{b.amount}</th><th>{b.status}</th><th>{b.receipt}</th></tr></thead><tbody>{data.items.map((row) => <Fragment key={row.event_id}><tr className={[arrived(row) && "sms-new", confirmed(row) && "sms-confirmed"].filter(Boolean).join(" ") || undefined}>
       <td data-label={b.time}><Bidi>{new Date(row.occurred_at).toLocaleString(locale === "ar" ? "ar-EG" : "en", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Cairo" })}</Bidi>
         {row.delay?.late && <button type="button" className="badge warning sms-late" aria-expanded={opened === row.event_id} onClick={() => setOpened(opened === row.event_id ? "" : row.event_id)}>{formatMessage(b.lateBy, { time: duration(row.delay.total_seconds, b) })}</button>}</td>
       <td data-label={b.phone}>{row.device_name}</td>
       <td data-label={b.sender}><Bidi>{row.sender || "—"}</Bidi></td>
       <td data-label={b.source}>{row.source ? <span className={"source-tag " + row.source}>{m.sms.sources[row.source]}</span> : "—"}{row.instapay_why && <span className="sms-why"><small>{instapayWhy(row.instapay_why.cause, row.instapay_why.minutes, m)}</small>{row.instapay_why.fixes.map((fix) => <small key={fix.cause} className="alert-fix">{locale === "ar" ? fix.ar : fix.en}</small>)}</span>}</td>
       <td data-label={b.amount}><Bidi>{money(row.amount, row.currency)}</Bidi></td>
-      <td data-label={b.status}><span className={"badge " + tone[row.status]}>{labels[row.status]}</span></td>
+      <td data-label={b.status}><span className="sms-status"><span className={"badge " + tone[row.status]}>{labels[row.status]}</span>{confirmed(row) && <MatchMark />}</span></td>
       <td data-label={b.receipt}>{row.candidate_id ? <Link to={"/transactions/" + row.candidate_id}>{b.openReceipt}</Link> : row.reason ? <span className="sms-why"><small>{b.reasons[row.reason]}</small>{row.reason_candidate_id && <Link to={"/transactions/" + row.reason_candidate_id}>{b.openReceipt}</Link>}</span> : "—"}</td>
     </tr>{opened === row.event_id && row.delay && <tr className="sms-delay-row"><td colSpan={7}><DelayDetail delay={row.delay} /></td></tr>}</Fragment>)}</tbody></table></div>}
     {data && <Pager total={data.total} limit={limit} offset={offset} setOffset={setOffset} />}

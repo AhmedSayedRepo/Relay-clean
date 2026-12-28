@@ -201,11 +201,22 @@ async def device_branding(
 ) -> dict[str, str | None]:
     tenant = await session.get(TenantRow, company) if company else None
     row = await session.get(BrandingRow, company) if company else None
-    if tenant is None or row is None or (row.color is None and row.logo is None):
+    if (
+        tenant is None
+        or row is None
+        or (
+            row.color is None
+            and row.logo is None
+            and row.accent is None
+            and row.text_color is None
+        )
+    ):
         return {"name": None, "color": None, "logo_url": None, "logo_version": None}
     return {
         "name": tenant.name_ar or tenant.name,
         "color": readable(row.color) if row.color else None,
+        "accent": row.accent,
+        "text_color": row.text_color,
         "logo_url": logo_path(tenant.id, row),
         "logo_version": row.logo_version,
     }

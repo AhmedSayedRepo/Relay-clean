@@ -5,6 +5,8 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from relay.domain.sms_verification import (
     MatchWindow,
     ReceiptFacts,
@@ -12,6 +14,7 @@ from relay.domain.sms_verification import (
     SmsFacts,
     VerificationStatus,
     decide,
+    is_not_received,
     parse_bank_sms,
 )
 from tests.review_helpers import review_critical_fields
@@ -92,6 +95,257 @@ def test_parser_handles_arabic_and_stays_strict():
     assert parse_bank_sms("Received EGP 500 and EGP 700") is None
     assert parse_bank_sms("credited and charged EGP 5 via IPN") is None
     assert parse_bank_sms("") is None
+
+
+# Wordings are samples, not real messages. None may count as money received.
+NOT_RECEIVED = (
+    "تم استلام الطلب لرد مبلغ من Online Shop بقيمة EGP 900.00 و سيتم اضافته "
+    "لحساب البطاقة المنتهية بـ **0000 بمجرد استلام المبلغ من التاجر.",
+    "Kindly note your account ****0000 was charged with IPN Outward with "
+    "amount EGP 650.00 on 25-10-2026 at 15:40 with reference 1a2b",
+    "Your account was debited EGP 500.00",
+    "Your card ending 0000 was charged EGP 500.00 at Shop",
+    "Your credit card was charged for EGP 120.00 at STORE on 25/10/2026",
+    "EGP 500.00 has been transferred from your account",
+    "You transferred EGP 500.00 to Someone via InstaPay",
+    "You sent EGP 500.00 to Someone via InstaPay",
+    "Transfer of EGP 500.00 from your account to X was successful",
+    "You paid EGP 500.00 to Vodafone",
+    "Purchase transaction EGP 500.00 at STORE",
+    "ATM withdrawal EGP 500.00",
+    "Cash withdrawn EGP 500.00",
+    "Payment of EGP 500.00 received by merchant from your card",
+    "Bill payment of EGP 500.00 from account 0000",
+    "Your transfer of EGP 500.00 was received by the beneficiary",
+    "EGP 500.00 was deducted from your account",
+    "Your account was debited EGP 500.00, credited to Someone via IPN",
+    "تم خصم مبلغ 500.00 جنيه من حسابك",
+    "تم خصم 500.00 جنيه من بطاقتك لدى متجر",
+    "تم تحويل مبلغ 500.00 جنيه من حسابك إلى فلان",
+    "تم تحويل 500.00 جنيه الى فلان عبر انستاباي",
+    "تم إرسال مبلغ 500.00 جنيه إلى فلان",
+    "لقد قمت بتحويل 500.00 جنيه",
+    "تم سحب مبلغ 500.00 جنيه من ماكينة",
+    "تم سداد مبلغ 500.00 جنيه",
+    "تم دفع مبلغ 500.00 جنيه لفاتورة",
+    "عملية شراء بمبلغ 500.00 جنيه",
+    "تم قيد تحويل صادر بمبلغ 500.00 جنيه",
+    "تم إضافة رسوم 5.00 جنيه على حسابك",
+    "تم خصم 500.00 جنيه وإضافة المبلغ لحساب المستفيد",
+    "تم استلام طلب تحويل مبلغ 500.00 جنيه",
+    "تم استلام طلبك لتحويل 500.00 جنيه",
+    "تم استلام المستفيد مبلغ 500.00 جنيه",
+    "تم إضافة مستفيد جديد حد 500.00 جنيه",
+    "تم استلام دفعتك لبطاقة الائتمان بمبلغ 500.00 جنيه",
+    "We received your payment of EGP 500.00 for your credit card",
+    "We received your request to transfer EGP 500.00",
+    "Your refund of EGP 500.00 has been requested",
+    "A beneficiary was added with limit EGP 500.00",
+    "تم رفض إضافة مبلغ 500.00 جنيه",
+    "Incoming transfer of EGP 500.00 was rejected",
+    "Incoming transfer of EGP 500.00 failed",
+    "You have received a request for EGP 500.00",
+    "A refund of EGP 500.00 is pending and will be posted to your card",
+    "سوف يتم إضافة مبلغ 500.00 جنيه",
+    "سيضاف مبلغ 500.00 جنيه الى حسابك",
+    "طلب استرداد مبلغ 500.00 جنيه قيد التنفيذ",
+)
+RECEIVED = (
+    "Kindly note your account ****0000 was credited with IPN Inward with "
+    "amount EGP 400.00 on 25-10-2026 at 13:20 from SENDER NAME with "
+    "reference 1a2b",
+    "Your account was credited with EGP 500.00",
+    "You have received EGP 500.00 via InstaPay",
+    "EGP 500.00 deposited to your account",
+    "Received EGP 500 from REQUEST TRADING",
+    "EGP 500.00 has been added to your account",
+    "Incoming transfer EGP 500.00 to account 0000",
+    "Your account 0000 was credited with EGP 500.00. Available balance EGP 9,000.00",
+    "Your account was credited with EGP 500.00 transfer request 1234",
+    "تم إضافة مبلغ 500.00 جنيه إلى حسابك",
+    "تم اضافة 500.00 جم لحسابكم",
+    "تم إيداع مبلغ 500.00 جنيه في حسابك",
+    "تم استلام مبلغ 500.00 جنيه تحويل لحظي",
+    "تم استلام تحويل لحظي بمبلغ 500.00 جنيه من فلان",
+    "تحويل وارد بمبلغ 500.00 جنيه",
+    "تم إضافة تحويل لحظي لحسابكم رقم 0000 بمبلغ 500.00 جم من فلان رقم مرجعي 123",
+    "لقد استلمت ٥٠٠٫٠٠ جنيه من فلان",
+    "تم إضافة 500.00 جنيه الرصيد 9000.00 جنيه",
+    "تم إضافة مبلغ 500.00 جنيه رقم الطلب 55 رد",
+    "Your account was credited with EGP 500.00. If you did not expect your "
+    "payment call 19666",
+)
+# Money in, in words the parser does not read: still shown on the page.
+UNREAD = (
+    "Cash deposit EGP 500.00 at ATM",
+    "EGP 500.00 transferred to your account",
+    "استلمت 500.00 جنيه من ارسال للتجارة",
+    "تم تحويل مبلغ 500.00 جنيه إلى حسابك",
+    "تم إضافة مبلغ 500.00 جنيه بعد خصم الرسوم",
+    "A new notice of EGP 500.00",
+)
+
+
+@pytest.mark.parametrize("body", NOT_RECEIVED)
+def test_money_out_or_not_arrived_is_never_money_received(body):
+    parsed = parse_bank_sms(body)
+    assert parsed is None or parsed.direction == SmsDirection.OUT
+    assert is_not_received(body)
+
+
+@pytest.mark.parametrize("body", RECEIVED)
+def test_money_received_is_read_and_shown(body):
+    parsed = parse_bank_sms(body)
+    assert parsed is not None and parsed.direction == SmsDirection.IN
+    assert not is_not_received(body)
+
+
+@pytest.mark.parametrize("body", UNREAD)
+def test_an_unread_wording_is_still_shown(body):
+    assert parse_bank_sms(body) is None
+    assert not is_not_received(body)
+
+
+# How banks word an incoming transfer, and what can follow it. Safety notes and
+# sender names use the words of outgoing messages; the money still came in.
+CREDITS = (
+    "تم إضافة تحويل لحظي بمبلغ 500.00 جم لحسابكم رقم 0000 من فلان",
+    "تم إضافة تحويل لحظي لحسابكم رقم 0000 بمبلغ 500.00 جم من فلان",
+    "تم استلام تحويل لحظي بمبلغ 500.00 جنيه من فلان لحساب رقم 0000",
+    "تم اضافة حوالة لحظية بمبلغ 500.00 جم من حساب فلان",
+    "تم إضافة المبلغ 500.00 جنيه عن طريق انستاباي",
+    "تم إضافة قيمة تحويل 500.00 جنيه من انستاباي",
+    "تم اضافه مبلغ 500.00 جم تحويل لحظي وارد",
+    "تم استلام مبلغ 500.00 جنيه من فلان عبر انستاباي",
+    "تم استلام حوالة بقيمة EGP 500.00 من فلان",
+    "تم إيداع تحويل بمبلغ 500.00 جنيه في حسابك",
+    "عزيزي العميل تم إضافة 500.00 جنيه الى حسابك من خلال شبكة المدفوعات اللحظية",
+    "تحويل لحظي وارد بمبلغ 500.00 جم من فلان",
+    "إضافة تحويل لحظي 500.00 جم حساب 0000 من فلان",
+    "إيداع 500.00 جم حساب 0000 انستاباي",
+    "لقد استلمت 500.00 جنيه من فلان عبر انستاباي",
+    "استلمت تحويل بقيمة 500.00 جنيه من فلان",
+    "تم استلام تحويل من حساب فلان بمبلغ 500.00 جنيه",
+    "تم تنفيذ إضافة 500.00 جم لحسابكم تحويل لحظي",
+    "IPN transfer received with amount of EGP 500.00 on 0000 at 10:42 AM",
+    "IPN transfer received with amount of EGP 500.00 from AHMED on 0000",
+    "Your account 0000 has been credited by EGP 500.00 IPN transfer from AHMED",
+    "Your a/c 0000 is credited with EGP 500.00",
+    "An amount of EGP 500.00 was credited to account 0000 via InstaPay",
+    "You received EGP 500.00 from AHMED",
+    "You have received an InstaPay transfer of EGP 500.00",
+)
+ENDINGS = (
+    "",
+    " الرصيد المتاح 9000.00 جم",
+    " رقم مرجعي 123456",
+    " للاستفسار 19666",
+    " اذا لم تكن قمت بهذه العملية اتصل 19666",
+    " إذا لم تطلب هذه العملية اتصل بنا",
+    " لا ترسل بيانات بطاقتك لأحد",
+    " لن يطلب البنك الرقم السري من حسابك",
+    " If you did not request this transfer call 19666",
+    " Report if your transfer is wrong",
+    " Do not share details from your account",
+    " from CASH REQUEST CO",
+    " من شركة سداد للتجارة",
+    " من محل ابو صادر",
+    " بتاريخ 25/10/2026 10:15 ص",
+    " في 25-10 10:15",
+)
+
+
+@pytest.mark.parametrize("body", CREDITS)
+def test_no_ending_hides_an_incoming_transfer(body):
+    for ending in ENDINGS:
+        text = body + ending
+        assert not is_not_received(text), text
+        parsed = parse_bank_sms(text)
+        # A word for money sent in the ending may leave it unread, never as OUT.
+        assert parsed is None or parsed.direction == SmsDirection.IN, text
+        if not ending:
+            assert parsed is not None and parsed.amount == Decimal("500.00")
+
+
+# InstaPay's own notifications: made-up examples of money out and money in.
+NOTICES_OUT = (
+    "You sent 750.00 EGP to Ahmed",
+    "You have sent EGP 750.00 to sample@example.com",
+    "You have successfully sent 750.00 EGP to Ahmed",
+    "You have successfully transferred 750.00 EGP to Ahmed",
+    "Your transfer of 750.00 EGP to Ahmed was successful",
+    "Transfer of 750.00 EGP to Ahmed is successful",
+    "Transfer successful: 750.00 EGP to Ahmed",
+    "Your transaction of 750.00 EGP to Ahmed was successful",
+    "750.00 EGP has been debited from your account",
+    "750.00 EGP transferred from your account to Ahmed",
+    "Money sent: 750.00 EGP to sample@example.com",
+    "Payment of 750.00 EGP to Vodafone completed",
+    "Ahmed received 750.00 EGP from you",
+    "Ahmed has received your transfer of 750.00 EGP",
+    "تم إرسال 750.00 جنيه إلى أحمد",
+    "تم تحويل 750.00 جنيه إلى أحمد",
+    "تم تحويل 750.00 جنيه من حسابك إلى أحمد",
+    "تم تحويل مبلغ 750 جنيه بنجاح إلى أحمد",
+    "لقد قمت بتحويل 750.00 جنيه إلى أحمد",
+    "لقد أرسلت 750.00 جنيه إلى أحمد",
+    "تحويلك بمبلغ 750.00 جنيه إلى أحمد تم بنجاح",
+    "تمت عملية التحويل بنجاح 750.00 جنيه إلى أحمد",
+    "تم خصم 750.00 جنيه من حسابك",
+    "استلم أحمد 750.00 جنيه منك",
+    "حولت 750 جنيه لأحمد",
+    "تم إرسال 500 جنيه إلى أحمد. شكرا لك",
+)
+NOTICES_IN = (
+    "You have received 820.00 EGP from wqzrk@instapay",
+    "You have received EGP 820.00 from Ahmed",
+    "Ahmed sent you 300.00 EGP",
+    "Ahmed transferred 300.00 EGP to you",
+    "300.00 EGP has been transferred to your account from Ahmed",
+    "Ahmed → you: EGP 1,250.50",
+    "Ahmed → you: 1,250.50",
+    "تم تحويل 500 جنيه إلى حسابك من أحمد",
+    "تم تحويل 500 جنيه لك من أحمد",
+    "تم تحويل 500 جنيه إليك من أحمد",
+    "لقد استلمت 500 جنيه من أحمد",
+    "لقد استلمت تحويل بمبلغ 500 جنيه من أحمد",
+    "تم استلام 500 جنيه من أحمد",
+    "أحمد حول لك 500 جنيه",
+    "أرسل لك أحمد 500 جنيه",
+    "وصلك تحويل 500 جنيه من أحمد",
+    "تم إضافة 500 جنيه إلى حسابك",
+    "Ahmed 500 EGP",
+    "Ahmed sent 300.00 EGP to you",
+    "Transfer of 500.00 EGP from Ahmed to Corner Shop",
+    "Your transaction of 500.00 EGP from Ahmed was successful",
+    "تم تحويل 500 جنيه من أحمد إلى محمد",
+    "Ahmed 500 جنيه. إذا لم تكن قمت بهذه العملية اتصل بنا",
+    "You have received a payment of EGP 500",
+    "You have received a payment of 500.00 EGP from Ahmed",
+)
+
+
+@pytest.mark.parametrize("body", NOTICES_OUT)
+def test_an_instapay_notice_of_money_sent_is_not_money_received(body):
+    parsed = parse_bank_sms(body, "InstaPay")
+    assert parsed is not None and parsed.direction == SmsDirection.OUT
+    assert is_not_received(body, "InstaPay")
+
+
+@pytest.mark.parametrize("body", NOTICES_IN)
+def test_an_instapay_notice_of_money_received_is_kept(body):
+    parsed = parse_bank_sms(body, "InstaPay")
+    assert parsed is not None and parsed.direction == SmsDirection.IN
+    assert not is_not_received(body, "InstaPay")
+
+
+def test_a_payment_received_wording_counts_only_from_instapay():
+    body = "You have received a payment of EGP 500"
+    assert parse_bank_sms(body, "CIB") is None
+    assert is_not_received(body, "CIB")
+    asked = "You have received a payment request of EGP 500"
+    assert parse_bank_sms(asked, "InstaPay") is None
+    assert is_not_received(asked, "InstaPay")
 
 
 def test_real_pairs_verify_and_direction_must_match():
