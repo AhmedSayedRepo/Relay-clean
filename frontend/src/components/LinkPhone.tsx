@@ -1,11 +1,14 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, send } from "../api";
+import { api, ApiError, send } from "../api";
 import { formatMessage, useI18n } from "../i18n";
 import qrcodegen from "../vendor/qrcodegen";
 import { Icon } from "./Brand";
 
 type Challenge = { challenge: string; expires_at: string };
+type Linked = { enrolled_at: string | null };
+/** How often the open dialog asks whether the phone has scanned the code. */
+export const LINK_CHECK_MS = 3000;
 
 /** Renders the code as crisp SVG modules; dark on light regardless of theme so phones scan it. */
 export function QrCode({ value, label }: { value: string; label: string }) {
@@ -31,15 +34,20 @@ function useCountdown(expiresAt: string | undefined) {
   return { left, text: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` };
 }
 
-function LinkBody({ deviceId, token }: { deviceId: string; token: string }) {
+function LinkBody({ deviceId, name, token }: { deviceId: string; name: string; token: string }) {
   const { messages: m } = useI18n();
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [needsReplace, setNeedsReplace] = useState(false); const [replace, setReplace] = useState(false);
   const [error, setError] = useState(""); const [busy, setBusy] = useState(false); const [copied, setCopied] = useState(false);
   const { left, text } = useCountdown(challenge?.expires_at);
+  // The link this device had when the code was made; a different one means the code was used.
+  const [had, setHad] = useState<Linked | null>(null); const [linked, setLinked] = useState(false);
   const create = useCallback(async (replaceExisting: boolean) => {
     setBusy(true); setError(""); setCopied(false);
     try {
+      // Read first, so a phone that scans at once is still noticed. If it fails, the dialog
+      // works as before and simply does not announce the link.
+      setHad(await api<Linked>(`/devices/${deviceId}/state`, token).catch(() => null));
       setChallenge(await send<Challenge>(`/devices/${deviceId}/enrollment-challenges`, { replace_existing: replaceExisting }, { token }));
       setNeedsReplace(false);
     } catch (reason) {
@@ -54,6 +62,23 @@ function LinkBody({ deviceId, token }: { deviceId: string; token: string }) {
   useEffect(() => { void create(false); }, [create]);
   function copy(value: string) { void navigator.clipboard?.writeText(value).then(() => setCopied(true)).catch(() => undefined); }
 
+  const waiting = challenge !== null && had !== null && !linked && left > 0;
+  useEffect(() => {
+    if (!waiting || !had) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      api<Linked>(`/devices/${deviceId}/state`, token)
+        .then((now) => { if (active && now.enrolled_at && now.enrolled_at !== had.enrolled_at) setLinked(true); })
+        .catch(() => undefined);
+    }, LINK_CHECK_MS);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [waiting, had, deviceId, token]);
+
+  if (linked) return <div className="link-done" role="status">
+    <span className="link-done-mark" aria-hidden="true"><Icon name="check" size={44} /></span>
+    <strong>{m.link.linked}</strong><bdi>{name}</bdi>
+  </div>;
   if (busy && !challenge) return <p className="status loading" role="status"><span aria-hidden="true" />{m.link.working}</p>;
   if (needsReplace) return <div className="replace-step">
     <p>{m.link.replaceHint}</p>
@@ -82,7 +107,7 @@ export function LinkPhoneDialog({ deviceId, name, token, open, onOpenChange }: {
       <Dialog.Content className="dialog link-dialog" aria-describedby={undefined}>
         <div className="dialog-heading"><Dialog.Title>{m.link.title.split("{name}")[0]}<bdi>{name}</bdi>{m.link.title.split("{name}")[1]}</Dialog.Title><Dialog.Close asChild><button className="icon-button" type="button" aria-label={m.common.close}><Icon name="close" /></button></Dialog.Close></div>
         {/* Mounting only while open means every opening asks for a fresh code. */}
-        {open && <LinkBody deviceId={deviceId} token={token} />}
+        {open && <LinkBody deviceId={deviceId} name={name} token={token} />}
         <div className="dialog-actions"><Dialog.Close asChild><button className="quiet-button" type="button">{m.link.done}</button></Dialog.Close></div>
       </Dialog.Content>
     </Dialog.Portal>

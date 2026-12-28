@@ -19,8 +19,11 @@ from relay.presentation.errors import error_response
 
 logger = logging.getLogger(__name__)
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", flags=re.ASCII)
-# The platform owner's logo upload (base64 of up to 256 KB).
-LOGO_UPLOAD_PATH = re.compile(r"^/api/v1/platform/companies/[^/]+/branding$")
+# A logo upload (base64 of up to 256 KB): the platform owner's, or the
+# company admin's own.
+LOGO_UPLOAD_PATH = re.compile(
+    r"^/api/v1/(platform/companies/[^/]+/branding|settings/colors)$"
+)
 LOGO_UPLOAD_BYTES = 400 * 1024
 # A company's public logo keeps its own caching.
 LOGO_PATH = re.compile(r"^/api/v1/branding/[^/]+/logo$")

@@ -2,8 +2,10 @@ import { useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, ApiError } from "./api";
 import { Icon } from "./components/Brand";
-import { fitLogo, type Branding } from "./branding";
+import type { Branding } from "./branding";
+import { LogoPick, type LogoChoice } from "./components/LogoPick";
 import { BrandColors, colorsOk } from "./components/BrandColors";
+import { chooseCompany, currentCompany } from "./company";
 import { PageHeading, Status } from "./components/Layout";
 import { contextHelp } from "./help/topics";
 import { useApi } from "./hooks";
@@ -15,6 +17,8 @@ export type PlatformCompany = {
   id: string; name: string; name_ar: string | null; status: "ACTIVE" | "SUSPENDED"; created_at: string;
   owner_email: string | null; owner_pending: boolean; branches: number; devices: number; users: number; receipts_month: number; last_activity: string | null;
   plan: { id: string; name: string } | null; paid_until: string | null; billing: Billing; stops_on: string | null; billing_active?: boolean;
+  /** The platform owner is in this company. */
+  member?: boolean;
 };
 /** none: no plan (unlimited, never ends); due: ends within 7 days; grace: ended, stops on stops_on. */
 export type Billing = "none" | "active" | "due" | "grace" | "stopped";
@@ -56,19 +60,35 @@ export function PlatformPage({ token }: { token: string }) {
 
 function Companies({ token, items, loading, error, reload }: { token: string; items?: PlatformCompany[]; loading: boolean; error: string; reload: () => void }) {
   const { locale, messages: m } = useI18n(); const p = m.platform;
-  const [adding, setAdding] = useState(false); const [busy, setBusy] = useState(""); const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [adding, setAdding] = useState(false); const [busy, setBusy] = useState(""); const [notice, setNotice] = useState<{ text: string; error: boolean; company?: string } | null>(null);
   const [open, setOpen] = useState("");
+  async function membership(company: PlatformCompany) {
+    const name = locale === "ar" ? company.name_ar || company.name : company.name;
+    if (!window.confirm(formatMessage(company.member ? p.leaveConfirm : p.joinConfirm, { name }))) return;
+    setBusy(company.id); setNotice(null);
+    try {
+      await api(`/platform/companies/${company.id}/membership`, token, { method: company.member ? "DELETE" : "POST" });
+      // The server refuses a company its person has left, so stop asking for it.
+      if (company.member && currentCompany() === company.id) chooseCompany(null);
+      // The company list in the header is read when the portal opens.
+      window.location.reload();
+    } catch (failure) {
+      const reason = failure instanceof ApiError ? failure.message : "";
+      const text = reason === "This is your only company." ? p.onlyCompany : reason === "This company has no other admin." ? p.noOtherAdmin : reason === "Resume this company first." ? p.resumeFirst : p.failed;
+      setNotice({ text, error: true, company: company.id }); setBusy("");
+    }
+  }
   async function toggle(company: PlatformCompany) {
     const name = locale === "ar" ? company.name_ar || company.name : company.name;
     if (company.status === "ACTIVE" && !window.confirm(formatMessage(p.suspendConfirm, { name }))) return;
     setBusy(company.id);
     try { await api("/platform/companies/" + company.id, token, { method: "PATCH", body: JSON.stringify({ status: company.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE" }) }); reload(); }
-    catch { setNotice({ text: p.failed, error: true }); } finally { setBusy(""); }
+    catch { setNotice({ text: p.failed, error: true, company: company.id }); } finally { setBusy(""); }
   }
   return <>
     <div className="platform-bar"><button type="button" onClick={() => { setAdding((value) => !value); setNotice(null); }} aria-expanded={adding}><Icon name="plus" size={18} />{p.add}</button></div>
     {adding && <AddCompany token={token} done={(text) => { setAdding(false); setNotice({ text, error: false }); reload(); }} cancel={() => setAdding(false)} />}
-    {notice && <p className={"status" + (notice.error ? " error" : "")} role="status">{notice.text}</p>}
+    {notice && !notice.company && <p className={"status" + (notice.error ? " error" : "")} role="status">{notice.text}</p>}
     <Status loading={loading && !items} error={error} />
     <ul className="company-grid">{(items ?? []).map((company) => <li key={company.id} className={"panel company-card" + (company.status === "SUSPENDED" ? " paused" : "")}>
       <div className="company-head"><span className="company-icon" aria-hidden="true"><Icon name="company" size={20} /></span>
@@ -88,7 +108,9 @@ function Companies({ token, items, loading, error, reload }: { token: string; it
       <div className="company-actions"><button type="button" className="quiet-button" aria-expanded={open === company.id} onClick={() => setOpen(open === company.id ? "" : company.id)}>{m.billing.subscription}</button>
         <button type="button" className="quiet-button" aria-expanded={open === "look:" + company.id} onClick={() => setOpen(open === "look:" + company.id ? "" : "look:" + company.id)}>{m.branding.look}</button>
         <button type="button" className="quiet-button" aria-expanded={open === "set:" + company.id} onClick={() => setOpen(open === "set:" + company.id ? "" : "set:" + company.id)}>{m.companySettings.button}</button>
+        {(company.member || company.status === "ACTIVE") && <button type="button" className="quiet-button" disabled={busy === company.id} onClick={() => void membership(company)}>{company.member ? p.leaveSelf : p.joinSelf}</button>}
         <button type="button" className={company.status === "ACTIVE" ? "quiet-button danger-text" : ""} disabled={busy === company.id} onClick={() => void toggle(company)}>{company.status === "ACTIVE" ? p.suspend : p.resume}</button></div>
+      {notice?.company === company.id && <p className="status error" role="alert">{notice.text}</p>}
       {open === company.id && <SubscriptionPanel token={token} company={company} done={reload} />}
       {open === "look:" + company.id && <BrandingPanel token={token} company={company} />}
       {open === "set:" + company.id && <CompanySettingsPanel token={token} company={company} />}
@@ -358,35 +380,17 @@ function CompanySettingsPanel({ token, company }: { token: string; company: Plat
   </div>;
 }
 
-const LOGO_TYPES = ["image/png", "image/jpeg", "image/webp"];
-// The chosen picture, before it is fitted (fitLogo) into a small square.
-const LOGO_MOST = 10 * 1024 * 1024;
-
 /** The company's logo and main colour, with a preview of the portal's rail. */
 function BrandingPanel({ token, company }: { token: string; company: PlatformCompany }) {
   const { locale, messages: m } = useI18n(); const g = m.branding;
   const saved = useApi<Branding>(`/platform/companies/${company.id}/branding`, token).data;
   const [color, setColor] = useState<string | null | undefined>(undefined); const [watermark, setWatermark] = useState<boolean | undefined>(undefined);
-  const [logo, setLogo] = useState<{ data: string; type: string; preview: string } | null | undefined>(undefined);
+  const [logo, setLogo] = useState<LogoChoice>(undefined);
   const [busy, setBusy] = useState(false); const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const shownColor = color === undefined ? saved?.color ?? null : color;
   const [accent, setAccent] = useState<string | null | undefined>(undefined); const [text, setText] = useState<string | null | undefined>(undefined);
   const colors = { color: shownColor, accent: accent === undefined ? saved?.accent ?? null : accent, text: text === undefined ? saved?.text_color ?? null : text };
   const shownLogo = logo === undefined ? saved?.logo_url ?? null : logo ? logo.preview : null;
-  async function pick(file: File | undefined) {
-    setNotice(null);
-    if (!file) return;
-    if (!LOGO_TYPES.includes(file.type)) { setNotice({ text: g.wrongType, error: true }); return; }
-    if (file.size > LOGO_MOST) { setNotice({ text: g.tooBig, error: true }); return; }
-    // Fitted whole into a white 512×512 square, so it shows the same everywhere.
-    const fitted = await fitLogo(file);
-    if (fitted === "small" || fitted === "unreadable") { setNotice({ text: fitted === "small" ? g.tooSmall : g.unreadable, error: true }); return; }
-    // A blob: preview (the portal's CSP allows blob: images, not data:).
-    const preview = URL.createObjectURL(fitted.blob);
-    const reader = new FileReader();
-    reader.onload = () => setLogo((old) => { if (old) URL.revokeObjectURL(old.preview); return { data: String(reader.result).split(",")[1] ?? "", type: fitted.type, preview }; });
-    reader.readAsDataURL(fitted.blob);
-  }
   async function save() {
     setBusy(true); setNotice(null);
     const body: Record<string, unknown> = { color: colors.color, accent: colors.accent, text_color: colors.text };
@@ -400,12 +404,7 @@ function BrandingPanel({ token, company }: { token: string; company: PlatformCom
     catch { setNotice({ text: m.platform.failed, error: true }); } finally { setBusy(false); }
   }
   return <div className="branding-panel">
-    <h3>{g.logo}</h3>
-    <div className="logo-pick">{shownLogo ? <img className="company-logo" src={shownLogo} alt="" /> : <span className="logo-empty"><Icon name="company" size={22} /></span>}
-      <label className="button-link quiet-button">{g.upload}<input type="file" accept={LOGO_TYPES.join(",")} hidden disabled={busy} onChange={(event) => { void pick(event.target.files?.[0]); event.target.value = ""; }} /></label>
-      {shownLogo && <button type="button" className="quiet-button danger-text" disabled={busy} onClick={() => setLogo(null)}>{g.remove}</button>}</div>
-    <p className="hint">{g.logoHint}</p>
-    {shownLogo && <label className="checkbox watermark-pick"><input type="checkbox" checked={watermark ?? saved?.watermark !== false} disabled={busy} onChange={(event) => setWatermark(event.target.checked)} /><span><strong>{g.watermark}</strong><small>{g.watermarkHint}</small></span></label>}
+    <LogoPick shown={shownLogo} watermark={watermark ?? saved?.watermark !== false} disabled={busy} onLogo={setLogo} onWatermark={setWatermark} onNotice={setNotice} />
     <BrandColors value={colors} disabled={busy} logo={shownLogo} name={locale === "ar" ? company.name_ar || company.name : company.name} onChange={(next) => { setColor(next.color); setAccent(next.accent); setText(next.text); }} />
     {notice && <p className={"status" + (notice.error ? " error" : "")} role="status">{notice.text}</p>}
     <div className="form-actions"><button type="button" disabled={busy || !colorsOk(colors)} onClick={() => void save()}>{g.save}</button></div>

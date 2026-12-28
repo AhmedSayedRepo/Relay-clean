@@ -8,6 +8,7 @@ from uuid import UUID
 
 from relay.application.errors import Conflict, NotFound
 from relay.application.sms_verification_ports import (
+    BankSms,
     DayReceipt,
     SmsEvent,
     SmsVerificationUnitOfWork,
@@ -29,6 +30,7 @@ from relay.domain.sms_verification import (
     VerificationStatus,
     compatible,
     decide,
+    is_not_received,
     mentions_instapay,
     parse_bank_sms,
 )
@@ -160,8 +162,11 @@ class SmsVerificationService:
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, JsonValue]:
-        """Every bank SMS in the window: matched to a receipt, unused, or
-        without a readable amount. Bodies stay out (admin-only data)."""
+        """Every bank SMS of money received in the window: matched to a
+        receipt, unused, or without a readable amount. Money the account sent
+        is left out unless a phone's receipts are for money sent, and so is
+        money that has not arrived, unless one confirmed a receipt. Bodies
+        stay out (admin-only data)."""
         rows: list[JsonValue] = []
         counts = {"MATCHED": 0, "UNUSED": 0, "NO_AMOUNT": 0}
         unused: dict[str, Decimal] = {}
@@ -169,7 +174,20 @@ class SmsVerificationService:
         receipts = await self.repo.day_receipts(
             since - timedelta(days=1), until + timedelta(days=1)
         )
-        found = await self.repo.bank_sms(since, until, device_id)
+        outgoing = await self.repo.checks_money_sent()
+
+        def listed(sms: BankSms) -> bool:
+            if sms.candidate_id is not None:
+                return True
+            if outgoing and parse_bank_sms(sms.body, sms.sender) is not None:
+                return True
+            return not is_not_received(sms.body, sms.sender)
+
+        found = [
+            sms
+            for sms in await self.repo.bank_sms(since, until, device_id)
+            if listed(sms)
+        ]
         # InstaPay notifications by phone and amount: one that came after its
         # bank SMS (too late to confirm it) is named as the reason.
         notices: dict[tuple[UUID, Decimal], list[datetime]] = {}

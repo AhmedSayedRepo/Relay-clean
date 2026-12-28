@@ -11,6 +11,7 @@ import { useApi } from "./hooks";
 import { formatMessage, useI18n } from "./i18n";
 import { isAdmin, useRole } from "./role";
 import { BrandColors, colorsOk, type Colors } from "./components/BrandColors";
+import { LogoPick, type LogoChoice } from "./components/LogoPick";
 import type { Branding } from "./branding";
 
 const EMAIL = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/;
@@ -38,6 +39,7 @@ type EmailSettings = { sender_name: string; sender_email: string; report_email: 
 /** Admin page: the Gmail sender Relay uses for reset links and the daily report. */
 export function EmailSettingsPage({ token }: { token: string }) {
   const { messages: m } = useI18n(); const e = m.emailSettings;
+  const role = useRole();
   const { data, error, loading } = useApi<EmailSettings>("/settings/email", token);
   const [form, setForm] = useState({ sender_name: "", sender_email: "", app_password: "", report_email: "" });
   const [saved, setSaved] = useState<EmailSettings | null>(null); const [busy, setBusy] = useState(false);
@@ -85,33 +87,43 @@ export function EmailSettingsPage({ token }: { token: string }) {
     {/* Branches under the mail settings, so the two columns stay even. */}
     <BranchesCard token={token} /></div>
     <div className="settings-side"><SubscriptionCard token={token} /><ColorsCard token={token} /><BankAccountsCard token={token} /><RecipientCard token={token} />
-    <ShiftCloseCard token={token} /><MashaweerCard token={token} /></div></div>
+    <ShiftCloseCard token={token} /><MashaweerCard token={token} />
+    {/* Most companies have no fees link: only the one that holds it sees it. */}
+    <MashaweerCard token={token} fees linkedOnly={!role.platform} /></div></div>
   </section>;
 }
 
-/** The company's portal colours, set by its admin (the platform owner can too). */
+/** The company's logo, watermark and portal colours, set by its admin (the
+ * platform owner can too). */
 function ColorsCard({ token }: { token: string }) {
   const { locale, messages: m } = useI18n(); const c = m.brandColors; const access = useRole();
   const { data } = useApi<Branding>("/branding", token);
   const [changed, setChanged] = useState<Colors | null>(null); const [busy, setBusy] = useState(false);
+  const [logo, setLogo] = useState<LogoChoice>(undefined); const [watermark, setWatermark] = useState<boolean | undefined>(undefined);
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   if (!isAdmin(access) || !data) return null;
   const value = changed ?? { color: data.color, accent: data.accent ?? null, text: data.text_color ?? null };
+  const shownLogo = logo === undefined ? data.logo_url : logo ? logo.preview : null;
   const company = access.companies?.find((item) => item.id === access.company);
   const name = company ? (locale === "ar" ? company.name_ar || company.name : company.name) : m.common.appName;
   async function save() {
     setBusy(true); setNotice(null);
+    const body: Record<string, unknown> = { color: value.color, accent: value.accent, text_color: value.text };
+    if (watermark !== undefined) body.watermark = watermark;
+    if (logo !== undefined) body.logo = logo ? { data: logo.data, type: logo.type } : null;
     try {
-      await api("/settings/colors", token, { method: "PUT", body: JSON.stringify({ color: value.color, accent: value.accent, text_color: value.text }) });
+      await api("/settings/colors", token, { method: "PUT", body: JSON.stringify(body) });
       setNotice({ text: c.saved, error: false });
-      // The whole portal takes the new colours at once.
+      // The whole portal takes the new look at once.
       window.dispatchEvent(new Event("relay:look"));
     } catch { setNotice({ text: c.failed, error: true }); } finally { setBusy(false); }
   }
   return <div className="panel branding-panel colors-card"><h2>{c.title}</h2><p className="hint">{c.hint}</p>
-    <BrandColors value={value} disabled={busy} logo={access.logo} name={name} onChange={(next) => { setChanged(next); setNotice(null); }} />
+    <LogoPick shown={shownLogo} watermark={watermark ?? data.watermark !== false} disabled={busy} onNotice={setNotice}
+      onLogo={setLogo} onWatermark={(next) => { setWatermark(next); setNotice(null); }} />
+    <BrandColors value={value} disabled={busy} logo={shownLogo} name={name} onChange={(next) => { setChanged(next); setNotice(null); }} />
     {notice && <p className={"status" + (notice.error ? " error" : "")} role={notice.error ? "alert" : "status"}>{notice.text}</p>}
-    <div className="form-actions"><button type="button" disabled={busy || !changed || !colorsOk(value)} onClick={() => void save()}>{c.save}</button></div>
+    <div className="form-actions"><button type="button" disabled={busy || (!changed && logo === undefined && watermark === undefined) || !colorsOk(value)} onClick={() => void save()}>{c.save}</button></div>
   </div>;
 }
 
