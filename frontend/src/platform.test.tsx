@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "./i18n";
@@ -24,5 +24,16 @@ describe("platform page", () => {
     mount("/platform");
     await screen.findAllByRole("tab");
     expect(screen.queryByText("sara@green.eg")).toBeNull();
+  });
+  it("says on the company's own card why the owner was not removed", async () => {
+    const company = { id: "c1", name: "Sweet Corner", name_ar: null, status: "ACTIVE", created_at: "2026-12-21T16:43:00+00:00", owner_email: null, owner_pending: false, branches: 1, devices: 0, users: 1, receipts_month: 0, last_activity: null, plan: null, paid_until: null, billing: "none", stops_on: null, member: true };
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => init?.method === "DELETE"
+      ? Promise.resolve(new Response(JSON.stringify({ error: { message: "This company has no other admin." } }), { status: 409 }))
+      : json({ items: String(input).includes("/platform/companies") ? [company] : [] }));
+    render(<ThemeProvider><I18nProvider><MemoryRouter initialEntries={["/platform"]}><PlatformPage token="t" /></MemoryRouter></I18nProvider></ThemeProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove myself" }));
+    const card = screen.getByText("Sweet Corner").closest("li") as HTMLElement;
+    expect((await within(card).findByRole("alert")).textContent).toMatch(/only admin/);
   });
 });

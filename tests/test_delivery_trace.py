@@ -248,7 +248,14 @@ async def test_bank_sms_rows_carry_delay(
         "sent_at": now.isoformat(),
     }
     await client.post(BATCH, headers=headers(bundle), json={"events": [item]})
-    page = await client.get("/api/v1/bank-sms", headers=auth_headers)
+    # The page shows today by default. This SMS is two hours old, so ask from
+    # yesterday too, or a run just after midnight misses it.
+    today = datetime.now(ZoneInfo("Africa/Cairo")).date()
+    params = {
+        "date_from": (today - timedelta(days=1)).isoformat(),
+        "date_to": today.isoformat(),
+    }
+    page = await client.get("/api/v1/bank-sms", headers=auth_headers, params=params)
     row = page.json()["items"][0]
     assert row["delay"]["late"] is True
     assert row["delay"]["slowest"] == "to_app"

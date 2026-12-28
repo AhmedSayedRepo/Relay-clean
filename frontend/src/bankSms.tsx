@@ -58,7 +58,7 @@ export function BankSms({ token }: { token: string }) {
       <FilterCard tone="money review" label={b.unusedMoney} value={<Bidi>{(data.unused_totals ?? []).map((item) => money(item.amount, item.currency)).join(" · ") || "0"}</Bidi>} active={status === "UNUSED"} onPick={() => reset(() => setStatus(status === "UNUSED" ? "" : "UNUSED"))} />
     </div>}
     <Status loading={loading} error={error} empty={data?.total === 0} emptyMessage={b.empty} />
-    {data && data.total > 0 && <div className="table-wrap"><table><thead><tr><th>{b.time}</th><th>{b.phone}</th><th>{b.sender}</th><th>{b.source}</th><th>{b.amount}</th><th>{b.status}</th><th>{b.receipt}</th></tr></thead><tbody>{data.items.map((row) => <Fragment key={row.event_id}><tr>
+    {data && data.total > 0 && <div className="table-wrap"><table className="sms-table"><thead><tr><th>{b.time}</th><th>{b.phone}</th><th>{b.sender}</th><th>{b.source}</th><th>{b.amount}</th><th>{b.status}</th><th>{b.receipt}</th></tr></thead><tbody>{data.items.map((row) => <Fragment key={row.event_id}><tr>
       <td data-label={b.time}><Bidi>{new Date(row.occurred_at).toLocaleString(locale === "ar" ? "ar-EG" : "en", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Cairo" })}</Bidi>
         {row.delay?.late && <button type="button" className="badge warning sms-late" aria-expanded={opened === row.event_id} onClick={() => setOpened(opened === row.event_id ? "" : row.event_id)}>{formatMessage(b.lateBy, { time: duration(row.delay.total_seconds, b) })}</button>}</td>
       <td data-label={b.phone}>{row.device_name}</td>

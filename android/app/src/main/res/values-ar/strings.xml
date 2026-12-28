@@ -96,7 +96,9 @@
     <string name="scan_qr">مسح رمز QR</string>
     <string name="or_type_code">أو اكتب الرمز الظاهر في موقع Relay</string>
     <string name="scan_unavailable">ماسح الكاميرا غير متاح على هذا الهاتف. اكتب الرمز بدلاً من ذلك.</string>
-    <string name="other_language">English</string>
+    <string name="theme_light">فاتح</string>
+    <string name="theme_dark">ليلي</string>
+    <string name="theme_auto">تلقائي</string>
     <string name="update_title">فيه تحديث جديد</string>
     <string name="update_body_short">Relay بيحدّث نفسه للإصدار الجديد. إعداداتك والإيصالات اللي مستنية هتفضل زي ما هي.</string>
     <string name="update_allow_button">اسمح بالتثبيت</string>

@@ -2,8 +2,12 @@
 
 package com.relay.agent.presentation
 
-import android.text.format.DateUtils
+import android.icu.text.RelativeDateTimeFormatter
+import android.icu.text.RelativeDateTimeFormatter.Direction
+import android.icu.text.RelativeDateTimeFormatter.RelativeUnit
+import android.icu.util.ULocale
 import android.text.format.Formatter
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -15,6 +19,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +29,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,14 +38,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -50,14 +60,13 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -70,6 +79,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,12 +91,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -101,12 +115,18 @@ import com.relay.agent.domain.AgentStatus
 import com.relay.agent.domain.ConnectionState
 import com.relay.agent.domain.EnrollmentState
 import com.relay.agent.domain.ImageFolder
+import com.relay.agent.presentation.theme.GlassButton
+import com.relay.agent.presentation.theme.GlassCard
 import com.relay.agent.presentation.theme.LocalCompanyLook
+import com.relay.agent.presentation.theme.LocalGlass
 import com.relay.agent.presentation.theme.LocalRelayColors
+import com.relay.agent.presentation.theme.glassPage
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.Locale
 
 /** Everything the screen can ask for; the activity wires these to Android and the view model. */
 data class AgentActions(
@@ -198,14 +218,24 @@ private val knownMessages = mapOf(
     "Enrollment is required. Contact your administrator." to R.string.msg_enrollment_required
 )
 
-private fun relative(value: String?, now: Instant): String? = value?.let {
-    runCatching {
-        DateUtils.getRelativeTimeSpanString(
-            Instant.parse(it).toEpochMilli(),
-            now.toEpochMilli(),
-            DateUtils.MINUTE_IN_MILLIS
-        ).toString()
-    }.getOrDefault(it)
+@Composable
+private fun relative(value: String?, now: Instant): String? {
+    val locale = LocalConfiguration.current.locales[0]
+    return value?.let {
+        runCatching { timeAgo(Instant.parse(it), now, locale) }.getOrDefault(it)
+    }
+}
+
+/** "3 minutes ago" in the app's language: DateUtils would use the phone's. */
+private fun timeAgo(then: Instant, now: Instant, locale: Locale): String {
+    val minutes = Duration.between(then, now).toMinutes().coerceAtLeast(0)
+    val (amount, unit) = when {
+        minutes < 60 -> minutes to RelativeUnit.MINUTES
+        minutes < 60 * 24 -> minutes / 60 to RelativeUnit.HOURS
+        else -> minutes / (60 * 24) to RelativeUnit.DAYS
+    }
+    return RelativeDateTimeFormatter.getInstance(ULocale.forLocale(locale))
+        .format(amount.toDouble(), Direction.LAST, unit)
 }
 
 private fun absolute(value: String?): String? = value?.let {
@@ -225,7 +255,9 @@ fun AgentContent(
     now: Instant = Instant.now(),
     appVersion: String = "",
     switchLanguage: (() -> Unit)? = null,
-    batteryRestricted: Boolean = false
+    batteryRestricted: Boolean = false,
+    theme: String = AppTheme.AUTO,
+    chooseTheme: ((String) -> Unit)? = null
 ) {
     val snackbar = remember { SnackbarHostState() }
     // One snackbar per tap (see AgentViewModel.Notice), the same text again included.
@@ -243,32 +275,16 @@ fun AgentContent(
     }
     val enrolled = status.enrollment == EnrollmentState.ENROLLED
     val syncing = status.connection == ConnectionState.SYNCING
+    val glass = LocalGlass.current
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
-        floatingActionButton = {
+        bottomBar = {
+            // A bar of its own: a floating button covered the text under it.
             if (enrolled) {
-                ExtendedFloatingActionButton(
-                    onClick = { if (!syncing) actions.sync() },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    icon = {
-                        if (syncing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
-                        }
-                    },
-                    text = {
-                        Text(stringResource(if (syncing) R.string.syncing else R.string.sync_now))
-                    }
-                )
+                SyncBar(syncing) { if (!syncing) actions.sync() }
             }
         },
-        // FAB and snackbar sit above the navigation bar; content scrolls edge to edge.
+        // The snackbar sits above the navigation bar; content scrolls edge to edge.
         contentWindowInsets = WindowInsets.navigationBars
     ) { padding ->
         val scroll = rememberScrollState()
@@ -280,9 +296,13 @@ fun AgentContent(
             onRefresh = { if (enrolled && !syncing) actions.sync() },
             modifier = Modifier
                 .fillMaxSize()
-                // Only the (zero) top inset applies; the bottom inset is a spacer below.
-                .padding(top = padding.calculateTopPadding())
-                .background(MaterialTheme.colorScheme.background)
+                // Content ends above the sync bar. Without it, only the (zero) top
+                // inset applies; the bottom inset is a spacer below.
+                .padding(
+                    top = padding.calculateTopPadding(),
+                    bottom = if (enrolled) padding.calculateBottomPadding() else 0.dp
+                )
+                .glassPage(glass)
         ) {
             Column(
                 Modifier
@@ -298,7 +318,7 @@ fun AgentContent(
                     status,
                     now,
                     appVersion,
-                    switchLanguage,
+                    { HeaderSwitches(switchLanguage, theme, chooseTheme) },
                     Modifier.onSizeChanged { headerHeight = it.height }
                 )
                 Column(
@@ -320,11 +340,21 @@ fun AgentContent(
                             actions.scanCode
                         )
                     }
-                    // Keeps the last row clear of the floating button and the gesture bar.
-                    Spacer(Modifier.height(if (enrolled) 88.dp else 0.dp))
-                    Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                    // Keeps the last row clear of the gesture bar; the sync bar does
+                    // that itself.
+                    if (!enrolled) {
+                        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                    }
                 }
             }
+            // Edge to edge: scrolled content must not show through behind the
+            // status bar's clock and icons.
+            Spacer(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                    .background(glass.header.first())
+            )
             AnimatedVisibility(
                 visible = pinned,
                 enter = slideInVertically { -it } + fadeIn(),
@@ -340,7 +370,7 @@ private fun CompactCounts(status: AgentStatus) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(relay.header)
+            .background(Brush.verticalGradient(LocalGlass.current.header))
             .statusBarsPadding()
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -385,19 +415,106 @@ private fun RowScope.CompactCount(value: Long, @StringRes label: Int, alert: Col
     }
 }
 
+/** The web console's two switches: the language, then light, dark or auto. */
+@Composable
+private fun HeaderSwitches(
+    switchLanguage: (() -> Unit)?,
+    theme: String,
+    chooseTheme: ((String) -> Unit)?
+) {
+    if (switchLanguage == null && chooseTheme == null) return
+    val arabic = LocalConfiguration.current.locales[0].language == "ar"
+    Row(
+        Modifier.fillMaxWidth().padding(top = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (switchLanguage != null) {
+            SwitchPill {
+                val toArabic: () -> Unit = { if (!arabic) switchLanguage() }
+                SwitchOption(arabic, stringResource(R.string.language_arabic), toArabic) {
+                    Text("ع", style = MaterialTheme.typography.labelLarge)
+                }
+                val toEnglish: () -> Unit = { if (arabic) switchLanguage() }
+                SwitchOption(!arabic, stringResource(R.string.language_english), toEnglish) {
+                    Text("EN", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        if (chooseTheme != null) {
+            SwitchPill {
+                val light = stringResource(R.string.theme_light)
+                SwitchOption(theme == AppTheme.LIGHT, light, { chooseTheme(AppTheme.LIGHT) }) {
+                    ThemeIcon(R.drawable.ic_sun)
+                }
+                val dark = stringResource(R.string.theme_dark)
+                SwitchOption(theme == AppTheme.DARK, dark, { chooseTheme(AppTheme.DARK) }) {
+                    ThemeIcon(R.drawable.ic_moon)
+                }
+                val auto = stringResource(R.string.theme_auto)
+                SwitchOption(theme == AppTheme.AUTO, auto, { chooseTheme(AppTheme.AUTO) }) {
+                    Text(auto, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeIcon(@DrawableRes icon: Int) {
+    Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
+}
+
+@Composable
+private fun SwitchPill(options: @Composable RowScope.() -> Unit) {
+    val on = LocalRelayColors.current.onHeader
+    Row(
+        Modifier
+            .background(on.copy(alpha = 0.12f), CircleShape)
+            .border(1.dp, on.copy(alpha = 0.24f), CircleShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        content = options
+    )
+}
+
+/** One choice in a pill; the chosen one is filled. */
+@Composable
+private fun SwitchOption(
+    chosen: Boolean,
+    name: String,
+    choose: () -> Unit,
+    label: @Composable () -> Unit
+) {
+    val on = LocalRelayColors.current.onHeader
+    val tint = if (chosen) LocalGlass.current.header.last() else on
+    Box(
+        Modifier
+            .clip(CircleShape)
+            .background(if (chosen) on else Color.Transparent)
+            .selectable(selected = chosen, role = Role.RadioButton, onClick = choose)
+            .semantics { contentDescription = name }
+            .defaultMinSize(minWidth = 40.dp, minHeight = 36.dp)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        CompositionLocalProvider(LocalContentColor provides tint, content = label)
+    }
+}
+
 @Composable
 private fun Header(
     status: AgentStatus,
     now: Instant,
     appVersion: String,
-    switchLanguage: (() -> Unit)?,
+    switches: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val relay = LocalRelayColors.current
     Column(
         modifier
             .fillMaxWidth()
-            .background(relay.header)
+            .clip(RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp))
+            .background(Brush.verticalGradient(LocalGlass.current.header))
             .statusBarsPadding()
             .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 20.dp)
     ) {
@@ -446,12 +563,8 @@ private fun Header(
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
-            if (switchLanguage != null) {
-                TextButton(onClick = switchLanguage) {
-                    Text(stringResource(R.string.other_language), color = relay.onHeader)
-                }
-            }
         }
+        switches()
         // Which phone this is (its name in Relay), so a cashier can tell
         // the phones apart at a glance.
         val name = status.deviceName
@@ -484,14 +597,14 @@ private fun Header(
                             R.string.count_sms_waiting,
                             Modifier.weight(1f)
                         )
-                        HeaderRule()
+                        Spacer(Modifier.width(8.dp))
                     }
                     Count(
                         status.queuedImageCount.toLong(),
                         R.string.count_images_waiting,
                         Modifier.weight(1f)
                     )
-                    HeaderRule()
+                    Spacer(Modifier.width(8.dp))
                     Count(
                         status.droppedEventCount + status.droppedImageCount,
                         R.string.count_dropped,
@@ -533,6 +646,33 @@ private fun syncLine(status: AgentStatus, now: Instant): String = when (status.c
             ?: stringResource(R.string.never_synced)
 }
 
+/** Sync now, fixed under the list so it never covers what is being read. */
+@Composable
+private fun SyncBar(syncing: Boolean, sync: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
+        GlassButton(
+            onClick = sync,
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .heightIn(min = 52.dp)
+        ) {
+            if (syncing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = LocalContentColor.current
+                )
+            } else {
+                Icon(Icons.Filled.Refresh, contentDescription = null)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(if (syncing) R.string.syncing else R.string.sync_now))
+        }
+    }
+}
+
 /** InstaPay notifications as a second source: on, or a button to allow it. */
 @Composable
 private fun InstaPayAccess(allow: () -> Unit) {
@@ -549,7 +689,7 @@ private fun InstaPayAccess(allow: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     } else {
-        OutlinedButton(onClick = allow) {
+        GlassButton(onClick = allow, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.instapay_allow))
         }
     }
@@ -575,20 +715,9 @@ private fun BatteryCard(allow: () -> Unit) {
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
             Spacer(Modifier.height(12.dp))
-            Button(onClick = allow) { Text(stringResource(R.string.battery_allow)) }
+            GlassButton(onClick = allow) { Text(stringResource(R.string.battery_allow)) }
         }
     }
-}
-
-@Composable
-private fun HeaderRule() {
-    Box(
-        Modifier
-            .padding(horizontal = 12.dp)
-            .width(1.dp)
-            .fillMaxHeight()
-            .background(LocalRelayColors.current.headerRule)
-    )
 }
 
 @Composable
@@ -599,7 +728,15 @@ private fun Count(
     alert: Color = LocalRelayColors.current.waiting
 ) {
     val relay = LocalRelayColors.current
-    Column(modifier) {
+    val tile = RoundedCornerShape(16.dp)
+    Column(
+        modifier
+            .fillMaxHeight()
+            .clip(tile)
+            .background(Color.White.copy(alpha = 0.12f))
+            .border(1.dp, Color.White.copy(alpha = 0.3f), tile)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
         // The one motion on the screen: a count rolls up when it grows, down when it shrinks.
         AnimatedContent(
             targetState = value,
@@ -641,12 +778,7 @@ private fun SectionTitle(@StringRes text: Int) {
 private fun Collectors(status: AgentStatus, actions: AgentActions, now: Instant) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionTitle(R.string.collection_title)
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            tonalElevation = 1.dp,
-            shadowElevation = 1.dp
-        ) {
+        GlassCard {
             Column {
                 // The receipts-only build has no SMS permission, so no SMS section.
                 if (BuildConfig.SMS_CAPTURE) {
@@ -667,14 +799,21 @@ private fun Collectors(status: AgentStatus, actions: AgentActions, now: Instant)
                         onDiscard = actions.discardSms
                     ) {
                         if (sms == Blocker.SMS_PERMISSION) {
-                            Button(onClick = actions.requestSmsPermission) {
+                            GlassButton(onClick = actions.requestSmsPermission) {
                                 Text(stringResource(R.string.allow_sms_access))
                             }
                         } else if (sms == Blocker.NONE) {
-                            OutlinedButton(onClick = actions.catchUpSms) {
-                                Text(stringResource(R.string.catch_up_sms))
+                            // Stacked: beside the button, the InstaPay line was
+                            // left a few letters wide.
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GlassButton(
+                                    onClick = actions.catchUpSms,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(stringResource(R.string.catch_up_sms))
+                                }
+                                InstaPayAccess(actions.allowInstaPay)
                             }
-                            InstaPayAccess(actions.allowInstaPay)
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -704,7 +843,7 @@ private fun Collectors(status: AgentStatus, actions: AgentActions, now: Instant)
                     }
                 ) {
                     if (images == Blocker.FOLDER || images == Blocker.FOLDER_LOST) {
-                        Button(onClick = actions.chooseFolder) {
+                        GlassButton(onClick = actions.chooseFolder) {
                             Text(stringResource(R.string.choose_folder))
                         }
                         FolderHelp()
@@ -801,7 +940,20 @@ private fun CollectorBlock(
 ) {
     val context = LocalContext.current
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // The card's heading sits on a band of the company colour.
+        val cool = LocalGlass.current.cool
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(cool.copy(alpha = 0.16f), cool.copy(alpha = 0.03f))
+                    )
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 stringResource(title),
                 style = MaterialTheme.typography.titleMedium,
@@ -925,11 +1077,7 @@ private fun StateChip(state: CollectorState) {
 private fun EnrollmentCard(busy: Boolean, submit: (String) -> Unit, scan: (() -> Unit)?) {
     // Intentionally not rememberSaveable: secrets are never written to saved instance state.
     var challenge by remember { mutableStateOf("") }
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shadowElevation = 1.dp
-    ) {
+    GlassCard {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(
                 stringResource(R.string.enroll_title),
@@ -941,7 +1089,7 @@ private fun EnrollmentCard(busy: Boolean, submit: (String) -> Unit, scan: (() ->
                 style = MaterialTheme.typography.bodyLarge
             )
             if (scan != null) {
-                Button(
+                GlassButton(
                     onClick = scan,
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
@@ -982,7 +1130,11 @@ private fun EnrollmentCard(busy: Boolean, submit: (String) -> Unit, scan: (() ->
             val connectModifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
             val connectLabel: @Composable () -> Unit = {
                 if (busy) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(
+                        Modifier.size(20.dp),
+                        color = LocalContentColor.current,
+                        strokeWidth = 2.dp
+                    )
                 } else {
                     Text(stringResource(R.string.enroll))
                 }
@@ -990,7 +1142,7 @@ private fun EnrollmentCard(busy: Boolean, submit: (String) -> Unit, scan: (() ->
             if (scan != null) {
                 OutlinedButton(connect, connectModifier, connectEnabled) { connectLabel() }
             } else {
-                Button(connect, connectModifier, connectEnabled) { connectLabel() }
+                GlassButton(connect, connectModifier, connectEnabled) { connectLabel() }
             }
             Text(
                 stringResource(R.string.privacy_promise),
@@ -1019,10 +1171,7 @@ private fun DeviceDetails(status: AgentStatus, appVersion: String) {
             }
         }
         AnimatedVisibility(open) {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainer
-            ) {
+            GlassCard {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     status.deviceName?.let { Detail(R.string.device_name, it) }
                     status.deviceId?.let { Detail(R.string.device_id, it) }
