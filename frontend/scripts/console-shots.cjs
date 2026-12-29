@@ -14,7 +14,7 @@ const devices = { items: [
   { id: "d1", name: "Cashier phone 1", status: "ACTIVE", last_seen_at: iso(-3), external_device_id: "phone-3fa91c", app_version: "0.6.0", configuration_version: 4, transaction_count: 148, duplicate_count: 2, needs_review_count: 5, configuration: { sms_enabled: false, image_rules: 1 } },
   { id: "d2", name: "Bank SMS phone", status: "ACTIVE", last_seen_at: iso(-1), external_device_id: "phone-77b20e", app_version: "0.6.0", configuration_version: 2, transaction_count: 0, duplicate_count: 0, needs_review_count: 0, configuration: { sms_enabled: true, sms_rules: 2 } },
 ], total: 2, limit: 100, offset: 0 };
-const dashboard = { date_from: "2026-10-23", date_to: "2026-10-29", final_transaction_count: 142, reviewed_count: 131, needs_review_count: 5, duplicate_group_count: 2, duplicate_candidate_count: 3, processing_failure_count: 1, pending_processing_count: 4, receipt_image_activity: 151, sms_activity: 139, totals_by_currency: [{ currency: "EGP", transaction_count: 142, amount: "418350.00" }] };
+const dashboard = { date_from: "2026-10-23", date_to: "2026-10-29", final_transaction_count: 142, reviewed_count: 131, needs_review_count: 5, duplicate_group_count: 2, duplicate_candidate_count: 3, processing_failure_count: 1, pending_processing_count: 4, hidden_image_count: 0, processing_by_status: [], activity_by_source: [], transactions_by_device: [], receipt_image_activity: 151, sms_activity: 139, totals_by_currency: [{ currency: "EGP", transaction_count: 142, amount: "418350.00" }] };
 
 function api(url, method) {
   const p = new URL(url).pathname.replace("/api/v1", "");
@@ -59,14 +59,13 @@ function api(url, method) {
   }
   const signIn = async (page) => { await page.fill("input[name=email]", "owner@example.com"); await page.fill("input[name=password]", "x"); await page.click("form button[type=submit]"); await page.waitForTimeout(400); };
   const go = (where) => async (page) => { await signIn(page); await page.evaluate((h) => { location.hash = h; }, where); await page.waitForTimeout(500); };
-  // The account page needs no list data; the hash is set before signing in.
-  const home = signIn;
+  const home = go("#/");
   const fold = async (p) => { await home(p); await p.click(".rail-toggle"); };
-  await open("rail-ar-open", { hash: "#/account", locale: "ar", steps: home });
-  await open("rail-ar-folded", { hash: "#/account", locale: "ar", steps: fold });
-  await open("rail-en-open", { hash: "#/account", steps: home });
-  await open("rail-en-folded-dark", { hash: "#/account", theme: "dark", steps: fold });
-  await open("rail-ar-folded-short", { hash: "#/account", locale: "ar", height: 600, steps: fold });
-  await open("rail-ar-phone-menu", { hash: "#/account", locale: "ar", width: 390, height: 844, steps: async (p) => { await home(p); await p.click(".tab-bar button", { timeout: 5000 }); await p.waitForTimeout(400); } });
+  await open("rail-ar-open", { locale: "ar", steps: home });
+  await open("rail-ar-folded", { locale: "ar", steps: fold });
+  await open("rail-en-open", { steps: home });
+  await open("rail-en-folded-dark", { theme: "dark", steps: fold });
+  await open("rail-ar-folded-short", { locale: "ar", height: 600, steps: fold });
+  await open("rail-ar-phone-menu", { locale: "ar", width: 390, height: 844, steps: async (p) => { await home(p); await p.click(".tab-bar button", { timeout: 5000 }); await p.waitForTimeout(400); } });
   await browser.close();
 })();
