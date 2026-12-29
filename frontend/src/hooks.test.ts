@@ -28,4 +28,17 @@ describe("live lists", () => {
     await act(async () => { vi.advanceTimersByTime(LIVE_REFRESH_MS * 2); });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps what a quiet refresh replaced, so the page can show what changed", async () => {
+    let count = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ n: ++count }), { status: 200 })));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { result } = renderHook(() => useApi<{ n: number }>("/dashboard", "t", true));
+    await waitFor(() => expect(result.current.data).toEqual({ n: 1 }));
+    expect(result.current.before).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(LIVE_REFRESH_MS); });
+    await waitFor(() => expect(result.current.before).toEqual({ n: 1 }));
+    await act(async () => { result.current.reload(); });
+    await waitFor(() => expect(result.current.before).toBeNull());
+  });
 });

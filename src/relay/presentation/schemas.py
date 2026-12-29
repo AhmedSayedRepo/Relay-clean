@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, model_validator
@@ -11,6 +11,11 @@ from relay.domain.users import Role
 
 class InputModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class LogoUpload(InputModel):
+    data: str = Field(max_length=360_000)  # base64 of up to 256 KB
+    type: Literal["image/png", "image/jpeg", "image/webp"]
 
 
 class LoginRequest(InputModel):
