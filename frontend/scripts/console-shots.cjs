@@ -50,7 +50,7 @@ function api(url, method) {
     });
     await page.goto("http://relay.test/operator/" + hash);
     await page.waitForLoadState("networkidle");
-    await steps(page);
+    try { await steps(page); } catch (e) { errors.push(String(e).slice(0, 200)); errors.push("PAGE " + (await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 300)))); }
     await page.waitForTimeout(250);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     await page.screenshot({ path: path.join(out, name + ".png"), fullPage: true });
