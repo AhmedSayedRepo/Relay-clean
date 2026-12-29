@@ -59,19 +59,13 @@ function api(url, method) {
   }
   const signIn = async (page) => { await page.fill("input[name=email]", "owner@example.com"); await page.fill("input[name=password]", "x"); await page.click("form button[type=submit]"); await page.waitForTimeout(400); };
   const go = (where) => async (page) => { await signIn(page); await page.evaluate((h) => { location.hash = h; }, where); await page.waitForTimeout(500); };
-  await open("login-en-light");
-  await open("login-ar-dark", { locale: "ar", theme: "dark" });
-  await open("login-mobile-en", { width: 390, height: 844 });
-  await open("recover-choose-en", { steps: async (p) => { await p.click("button.forgot"); } });
-  await open("recover-code-done-ar", { locale: "ar", width: 390, height: 844, steps: async (p) => { await p.click("button.forgot"); await p.click(".choice >> nth=0"); await p.fill("input[name=code]", "K7QF-2MXH-9RTD"); await p.click("form button[type=submit]"); await p.waitForTimeout(300); } });
-  await open("reset-link-en-dark", { theme: "dark", hash: "#/reset-password?token=abcdefghijklmnopqrstuvwxyz012345" });
-  await open("dashboard-en-light", { steps: go("#/") });
-  await open("dashboard-ar-dark-mobile", { locale: "ar", theme: "dark", width: 390, height: 844, steps: go("#/") });
-  await open("devices-en-light", { steps: go("#/devices") });
-  await open("devices-add-en", { steps: async (p) => { await go("#/devices")(p); await p.click(".page-actions button"); } });
-  await open("link-dialog-en-light", { steps: async (p) => { await go("#/devices")(p); await p.click(".device-actions button.with-icon >> nth=0"); await p.waitForTimeout(400); } });
-  await open("link-dialog-ar-dark-mobile", { locale: "ar", theme: "dark", width: 390, height: 844, steps: async (p) => { await go("#/devices")(p); await p.click(".device-actions button.with-icon >> nth=0"); await p.waitForTimeout(400); } });
-  await open("account-en-light", { steps: async (p) => { await go("#/account")(p); await p.fill("input[name=password] >> nth=-1", "x"); await p.click(".inline-confirm button"); await p.waitForTimeout(300); } });
-  await open("account-ar-dark", { locale: "ar", theme: "dark", steps: go("#/account") });
+  const home = go("#/");
+  const fold = async (p) => { await home(p); await p.click(".rail-toggle"); };
+  await open("rail-ar-open", { locale: "ar", steps: home });
+  await open("rail-ar-folded", { locale: "ar", steps: fold });
+  await open("rail-en-open", { steps: home });
+  await open("rail-en-folded-dark", { theme: "dark", steps: fold });
+  await open("rail-ar-folded-short", { locale: "ar", height: 600, steps: fold });
+  await open("rail-ar-phone-menu", { locale: "ar", width: 390, height: 844, steps: async (p) => { await home(p); await p.click(".tab-bar button"); await p.waitForTimeout(400); } });
   await browser.close();
 })();
