@@ -37,6 +37,7 @@ export function LogoPick({ shown, watermark, disabled, onLogo, onWatermark, onNo
       <label className="button-link quiet-button">{g.upload}<input type="file" accept={LOGO_TYPES.join(",")} hidden disabled={disabled} onChange={(event) => { void pick(event.target.files?.[0]); event.target.value = ""; }} /></label>
       {shown && <button type="button" className="quiet-button danger-text" disabled={disabled} onClick={() => onLogo(null)}>{g.remove}</button>}</div>
     <p className="hint">{g.logoHint}</p>
-    {shown && <label className="checkbox watermark-pick"><input type="checkbox" checked={watermark} disabled={disabled} onChange={(event) => onWatermark(event.target.checked)} /><span><strong>{g.watermark}</strong><small>{g.watermarkHint}</small></span></label>}
+    {/* Always here, so it can be found: locked until there is a logo to show. */}
+    <label className={"checkbox watermark-pick" + (shown ? "" : " locked")}><input type="checkbox" checked={!!shown && watermark} disabled={disabled || !shown} onChange={(event) => onWatermark(event.target.checked)} /><span><strong>{g.watermark}</strong><small>{shown ? g.watermarkHint : g.watermarkNeedsLogo}</small></span></label>
   </>;
 }
