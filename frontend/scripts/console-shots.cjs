@@ -39,7 +39,7 @@ function api(url, method) {
   const browser = await chromium.launch();
   async function open(name, { width = 1440, height = 900, locale = "en", theme = "light", hash = "", steps = async () => {} } = {}) {
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
-    await context.addInitScript(([l, t]) => { localStorage.setItem("relay.locale", l); localStorage.setItem("relay.theme", t); }, [locale, theme]);
+    await context.addInitScript(([l, t]) => { localStorage.setItem("relay.locale", l); localStorage.setItem("relay.theme", t); localStorage.setItem("relay.whatsNewSeen", "1.1.6"); }, [locale, theme]);
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
