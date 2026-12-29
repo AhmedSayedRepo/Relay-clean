@@ -59,13 +59,14 @@ function api(url, method) {
   }
   const signIn = async (page) => { await page.fill("input[name=email]", "owner@example.com"); await page.fill("input[name=password]", "x"); await page.click("form button[type=submit]"); await page.waitForTimeout(400); };
   const go = (where) => async (page) => { await signIn(page); await page.evaluate((h) => { location.hash = h; }, where); await page.waitForTimeout(500); };
-  const home = go("#/");
+  // The account page needs no list data; the hash is set before signing in.
+  const home = signIn;
   const fold = async (p) => { await home(p); await p.click(".rail-toggle"); };
-  await open("rail-ar-open", { locale: "ar", steps: home });
-  await open("rail-ar-folded", { locale: "ar", steps: fold });
-  await open("rail-en-open", { steps: home });
-  await open("rail-en-folded-dark", { theme: "dark", steps: fold });
-  await open("rail-ar-folded-short", { locale: "ar", height: 600, steps: fold });
-  await open("rail-ar-phone-menu", { locale: "ar", width: 390, height: 844, steps: async (p) => { await home(p); await p.click(".tab-bar button"); await p.waitForTimeout(400); } });
+  await open("rail-ar-open", { hash: "#/account", locale: "ar", steps: home });
+  await open("rail-ar-folded", { hash: "#/account", locale: "ar", steps: fold });
+  await open("rail-en-open", { hash: "#/account", steps: home });
+  await open("rail-en-folded-dark", { hash: "#/account", theme: "dark", steps: fold });
+  await open("rail-ar-folded-short", { hash: "#/account", locale: "ar", height: 600, steps: fold });
+  await open("rail-ar-phone-menu", { hash: "#/account", locale: "ar", width: 390, height: 844, steps: async (p) => { await home(p); await p.click(".tab-bar button", { timeout: 5000 }); await p.waitForTimeout(400); } });
   await browser.close();
 })();
