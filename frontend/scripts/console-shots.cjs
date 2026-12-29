@@ -73,7 +73,7 @@ function api(url, method) {
   await open("rail-ar-phone-menu", { locale: "ar", width: 390, height: 844, steps: async (p) => { await home(p); await p.click(".tab-bar button", { timeout: 5000 }); await p.waitForTimeout(400); } });
   // The tightest four-column layout, then the same with a much bigger amount.
   await open("total-ar-1120", { locale: "ar", width: 1120, steps: home });
-  dashboard.totals_by_currency[0].amount = "12418350.75";
+  dashboard.totals_by_currency[0].amount = String(12 * 1e6 + 418350.75);
   await open("total-ar-1120-big", { locale: "ar", width: 1120, steps: home });
   await open("total-en-1440-big", { steps: home });
   await browser.close();
