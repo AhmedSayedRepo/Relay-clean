@@ -9,9 +9,14 @@ export const LIVE_REFRESH_MS = 30_000;
  * when the tab comes back into view: the page keeps showing what it has (no
  * spinner, no error flash) and only swaps in newer data. Pages with forms
  * stay non-live so a refresh never resets what someone is typing.
+ *
+ * `before` is what the latest quiet refresh replaced, so a page can show what
+ * changed. It is null after a normal load (first visit, another period or
+ * filter), where nothing "happened". `of` is the path `data` answers: while
+ * another one loads, `data` is still the old one and `of` says so.
  */
 export function useApi<T>(path: string, token: string, live = false) {
-  const [data, setData] = useState<T | null>(null);
+  const [{ data, before, of }, setLoaded] = useState<{ data: T | null; before: T | null; of: string }>({ data: null, before: null, of: "" });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const reload = useCallback(() => {
@@ -19,7 +24,7 @@ export function useApi<T>(path: string, token: string, live = false) {
     setLoading(true);
     setError("");
     api<T>(path, token)
-      .then((value) => active && setData(value))
+      .then((value) => active && setLoaded({ data: value, before: null, of: path }))
       .catch((reason: unknown) => {
         if (!active) return;
         if (reason instanceof ApiError && (reason.status === 401 || reason.status === 403)) setError("AUTH");
@@ -39,7 +44,7 @@ export function useApi<T>(path: string, token: string, live = false) {
     let active = true;
     const quiet = () => {
       if (document.visibilityState !== "visible") return;
-      api<T>(path, token).then((value) => active && setData(value)).catch(() => undefined);
+      api<T>(path, token).then((value) => active && setLoaded((last) => ({ data: value, before: last.data, of: path }))).catch(() => undefined);
     };
     const timer = window.setInterval(quiet, LIVE_REFRESH_MS);
     document.addEventListener("visibilitychange", quiet);
@@ -49,7 +54,7 @@ export function useApi<T>(path: string, token: string, live = false) {
       document.removeEventListener("visibilitychange", quiet);
     };
   }, [live, path, token]);
-  return { data, error, loading, reload };
+  return { data, before, of, error, loading, reload };
 }
 
 export function defaultDates() {

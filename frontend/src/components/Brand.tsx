@@ -22,6 +22,7 @@ const paths: Record<string, ReactNode> = {
   rejected: <><circle cx="12" cy="12" r="8.5" /><path d="M9 9l6 6" /><path d="M15 9l-6 6" /></>,
   processing: <><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" /><path d="M19.5 4.5v4h-4" /></>,
   reports: <><path d="M5 20V10" /><path d="M10 20V4" /><path d="M15 20v-7" /><path d="M20 20V8" /></>,
+  receipt: <><path d="M6.5 3.5h11v17l-2.75-1.8L12 20.5l-2.75-1.8L6.5 20.5Z" /><path d="M9.5 8h5M9.5 12h5" /></>,
   devices: <><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" /><path d="M10.5 18.5h3" /></>,
   account: <><circle cx="8.5" cy="12" r="4" /><path d="M12.5 12H21v3" /><path d="M17.5 12v2.5" /></>,
   help: <><circle cx="12" cy="12" r="8.5" /><path d="M9.6 9.4a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.1-2.4 3.7" /><path d="M12 17h.01" /></>,

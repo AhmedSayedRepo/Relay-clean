@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError, downloadExport, query } from "./api";
 import { DateFields, LANDING, PageHeading, Pager, Status } from "./components/Layout";
@@ -7,6 +7,7 @@ import { Bidi, ReceiptJourney, StatusBadge } from "./components/Product";
 import { AddDevice, DeviceActions, DeviceBranch } from "./components/DeviceAdmin";
 import { accountsFor, type BankAccount } from "./components/BankAccountsCard";
 import { Icon, type IconName } from "./components/Brand";
+import { reducedMotion, Rolled, useCountUp } from "./motion";
 import { ExceptionReview, ExceptionSummary } from "./components/ExceptionReview";
 import { useConfirm, useToast } from "./components/Feedback";
 import { SearchBar, plainDigits, type SearchField } from "./components/SearchBar";
@@ -55,15 +56,33 @@ function ProtectedImage({ path, token, alt, polygon = [] }: { path: string; toke
 }
 
 type Money = { currency: string; amount: string | null; transaction_count: number }[];
-function MoneyValue({ totals, locale }: { totals: Money | undefined; locale: Locale }) {
+function MoneyValue({ totals, was, locale }: { totals: Money | undefined; was?: Money; locale: Locale }) {
   const list = Array.isArray(totals) ? totals : [];
   if (!list.length) return <Bidi>0</Bidi>;
-  return <>{list.map((item) => <span className="money-line" key={item.currency}><Amount amount={item.amount} currency={item.currency} locale={locale} /></span>)}</>;
+  // A currency that was not there before a refresh counts up from nothing.
+  const from = (currency: string) => Array.isArray(was) ? Number(was.find((item) => item.currency === currency)?.amount ?? 0) : null;
+  return <>{list.map((item) => <span className="money-line" key={item.currency} style={{ "--chars": formatAmount(item.amount, item.currency, locale).length } as CSSProperties}><MoneyCount amount={item.amount} from={from(item.currency)} currency={item.currency} locale={locale} /></span>)}</>;
+}
+
+function MoneyCount({ amount, from, currency, locale }: { amount: string | null; from: number | null; currency: string | null; locale: Locale }) {
+  const value = useCountUp(amount === null ? null : from, Number(amount));
+  return <Amount amount={value === Number(amount) ? amount : value.toFixed(2)} currency={currency} locale={locale} />;
+}
+
+/** What a refresh added, per currency: "+ EGP 250.00". Null when nothing rose. */
+function risen(totals: Money | undefined, was: Money | undefined, locale: Locale): string | null {
+  if (!Array.isArray(totals) || !Array.isArray(was)) return null;
+  const up = totals.flatMap((item) => {
+    const more = Number(item.amount) - Number(was.find((old) => old.currency === item.currency)?.amount ?? 0);
+    return more > 0.004 ? [formatAmount(more.toFixed(2), item.currency, locale)] : [];
+  });
+  return up.length ? "+ " + up.join(" · ") : null;
 }
 
 /** A dashboard number; the whole card opens its list when `to` is set. */
-function MetricCard({ to, tone = "", label, value, hint, tip, filters }: { to: string; tone?: string; label: string; value: ReactNode; hint?: ReactNode; tip?: string; filters?: Record<string, unknown> }) {
-  const body = <><span>{label}</span><strong>{value}</strong>{hint && <small>{hint}</small>}</>;
+function MetricCard({ to, tone = "", label, value, hint, tip, filters, rise, turn = 0 }: { to: string; tone?: string; label: string; value: ReactNode; hint?: ReactNode; tip?: string; filters?: Record<string, unknown>; rise?: string | null; turn?: number }) {
+  // <i>, not <span>: the card styles its direct spans as the label. A new key plays it again.
+  const body = <><span>{label}</span><strong key={turn}>{value}</strong>{hint && <small>{hint}</small>}{rise && <i key={rise} className="metric-rise" aria-hidden="true"><Bidi>{rise}</Bidi></i>}</>;
   // The list opens on the same period with this card's own filter (and no leftover ones).
   return to ? <Link className={"metric metric-link " + tone} to={to} title={tip} onClick={() => { if (filters) presetFilters(filters); }}>{body}</Link> : <article className={"metric " + tone} title={tip}>{body}</article>;
 }
@@ -121,13 +140,28 @@ const freshness = (iso: string | null | undefined) => !iso ? "never" : Date.now(
 // long list can be read (and filtered) at a glance.
 const ALERT_ORDER: Alert["kind"][] = ["silent_phone", "no_instapay", "receipt_without_sms", "old_receipt", "rejected_with_sms", "sms_without_receipt", "late_sms", "phone_gap", "old_app"];
 const ALERT_ICON: Record<Alert["kind"], IconName> = { silent_phone: "devices", no_instapay: "bankSms", receipt_without_sms: "transactions", old_receipt: "duplicates", rejected_with_sms: "rejected", sms_without_receipt: "bankSms", late_sms: "bankSms", phone_gap: "devices", old_app: "download" };
+// Gone from the list means dealt with only for these. A quiet phone or a late SMS
+// also leaves when the working day ends or it grows old, so those just leave.
+const TICKED: Alert["kind"][] = ["receipt_without_sms", "old_receipt", "rejected_with_sms", "sms_without_receipt", "old_app"];
+/** Raised today: the list starts empty each morning, which solves nothing. */
+const raisedToday = (item: Alert) => !item.since || new Date(item.since).toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" }) === cairoDate();
+
 function Alerts({ token }: { token: string }) {
   const { locale, messages: m } = useI18n(); const d = m.dashboard;
-  const loaded = useApi<{ alerts: Alert[] }>("/alerts", token, true).data?.alerts;
+  const answer = useApi<{ alerts: Alert[] }>("/alerts", token, true);
+  const loaded = answer.data?.alerts; const earlier = answer.before?.alerts;
   const [only, setOnly] = useState<Alert["kind"] | "">("");
   const alerts = useMemo(() => [...(loaded ?? [])].sort((a, b) => ALERT_ORDER.indexOf(a.kind) - ALERT_ORDER.indexOf(b.kind)), [loaded]);
   const kinds = ALERT_ORDER.filter((kind) => alerts.some((item) => item.kind === kind));
-  const shown = only && kinds.includes(only) ? alerts.filter((item) => item.kind === only) : alerts;
+  // What the last refresh took away stays for a moment, to be seen leaving.
+  const [left, setLeft] = useState<{ of: unknown; keys: string[] }>({ of: null, keys: [] });
+  const done = left.of === earlier ? left.keys : [];
+  const gone = earlier && !reducedMotion() ? earlier.filter((old) => !alerts.some((item) => item.key === old.key)) : [];
+  const leaving = gone.filter((item) => !done.includes(item.key));
+  const solved = (item: Alert) => TICKED.includes(item.kind) && raisedToday(item);
+  const listed = [...alerts, ...leaving].sort((a, b) => ALERT_ORDER.indexOf(a.kind) - ALERT_ORDER.indexOf(b.kind));
+  const shown = only && kinds.includes(only) ? listed.filter((item) => item.kind === only) : listed;
+  const finished = (key: string) => setLeft((now) => ({ of: earlier, keys: [...(now.of === earlier ? now.keys : []), key] }));
   const money = (item: Alert) => Number(item.amount ?? 0).toLocaleString(locale === "ar" ? "ar-EG" : "en-US", { minimumFractionDigits: 2 }) + " " + (item.currency ?? "");
   const clock = (item: Alert) => item.since ? cairoClock(item.since, locale) : "";
   const causes = m.connectionLog.causes as Record<string, string>;
@@ -159,26 +193,28 @@ function Alerts({ token }: { token: string }) {
   };
   return <article className={"panel alerts-panel" + (alerts.length ? " has-alerts" : "")} aria-live="polite">
     <div className="panel-head"><h2>{d.alertsTitle}</h2>{alerts.length > 0 ? <span className="count-pill danger"><Bidi>{alerts.length}</Bidi></span> : null}</div>
-    {alerts.length === 0 ? <div className="all-clear"><Icon name="review" size={28} /><p>{d.alertsNone}</p></div> : <>
+    {listed.length === 0 ? <div className={"all-clear" + (gone.some(solved) ? " just" : "")}><Icon name="review" size={28} /><p>{d.alertsNone}</p></div> : <>
       <p className="subhead">{d.alertsResets}</p>
       {kinds.length > 1 ? <div className="alert-filter" role="group" aria-label={d.alertsTitle}>{kinds.map((kind) => <button type="button" key={kind} className={"alert-chip tone-" + kind} aria-pressed={only === kind} title={d.alertKinds[kind]} onClick={() => setOnly(only === kind ? "" : kind)}><i aria-hidden="true" />{d.alertKindsShort[kind]}<b><Bidi>{alerts.filter((item) => item.kind === kind).length}</Bidi></b></button>)}</div> : null}
-      <ul className="alerts-list">{shown.map((item) => { const [title, meta, tip] = body(item); return <li key={item.key} className={"alert-item tone-" + item.kind}><span className="alert-icon"><Icon name={ALERT_ICON[item.kind]} size={18} /></span><div><span className="alert-kind">{d.alertKinds[item.kind]}</span><strong>{title}</strong><span>{meta}</span><small>{tip}</small></div></li>; })}</ul></>}
+      <ul className="alerts-list">{shown.map((item) => { const [title, meta, tip] = body(item); const out = leaving.includes(item); return <li key={item.key} className={"alert-item tone-" + item.kind + (out ? " leaving" + (solved(item) ? " solved" : "") : "")} onAnimationEnd={out ? (event) => { if (event.target === event.currentTarget) finished(item.key); } : undefined}>{out && solved(item) && <i className="alert-tick" aria-hidden="true"><Icon name="check" size={18} /></i>}<span className="alert-icon"><Icon name={ALERT_ICON[item.kind]} size={18} /></span><div><span className="alert-kind">{d.alertKinds[item.kind]}</span><strong>{title}</strong><span>{meta}</span><small>{tip}</small></div></li>; })}</ul></>}
   </article>;
 }
 
 const QUEUE_TONES = { ready: "success", missing: "warning", duplicate: "duplicate", in_progress: "accent", done: "neutral" } as const;
 
 /** The review workload: one bar for the mix, then a clickable row per kind. */
-function Workload({ queue, waiting, sms, unused, role }: { queue: (readonly [keyof typeof QUEUE_TONES, number])[]; waiting: number; sms: Record<string, number>; unused: number; role: ReturnType<typeof useRole> }) {
+function Workload({ queue, was, waiting, sms, unused, role }: { queue: (readonly [keyof typeof QUEUE_TONES, number])[]; was: Record<string, number> | null; waiting: number; sms: Record<string, number>; unused: number; role: ReturnType<typeof useRole> }) {
   const { messages: m } = useI18n(); const d = m.dashboard; const total = queue.reduce((sum, [, value]) => sum + value, 0);
+  const old = (key: string) => was ? Number(was[key]) || 0 : null;
+  const waited = was ? queue.reduce((sum, [key]) => sum + (Number(was[key]) || 0), 0) : null;
   const row = (key: keyof typeof QUEUE_TONES, value: number) => {
-    const body = <><span className={"dot " + QUEUE_TONES[key]} aria-hidden="true" /><span className="label">{m.review.categories[key]}</span><Bidi className="value">{value}</Bidi></>;
-    return <li key={key} className={value ? "" : "zero"} title={d.tips.queue[key]}>{can(role, "page.review") ? <Link to={"/review?category=" + key}>{body}</Link> : <div>{body}</div>}</li>;
+    const body = <><span className={"dot " + QUEUE_TONES[key]} aria-hidden="true" /><span className="label">{m.review.categories[key]}</span><Bidi className="value"><Rolled value={value} was={old(key)} /></Bidi></>;
+    return <li key={key} className={[!value && "zero", old(key) !== null && old(key) !== value && "moved"].filter(Boolean).join(" ")} title={d.tips.queue[key]}>{can(role, "page.review") ? <Link to={"/review?category=" + key}>{body}</Link> : <div>{body}</div>}</li>;
   };
   return <article className="panel workload-panel">
-    <div className="panel-head"><h2>{d.workloadTitle}</h2><span className="count-pill"><Bidi>{waiting}</Bidi></span></div>
+    <div className="panel-head"><h2>{d.workloadTitle}</h2><span className="count-pill"><Bidi><Rolled value={waiting} was={waited} /></Bidi></span></div>
     <p className="subhead">{formatMessage(d.workloadIntro, { count: waiting })}</p>
-    <div className="mix-bar" aria-hidden="true">{total > 0 ? queue.filter(([, value]) => value > 0).map(([key, value]) => <span key={key} className={QUEUE_TONES[key]} style={{ flexGrow: value }} />) : <span className="neutral" style={{ flexGrow: 1 }} />}</div>
+    <div className="mix-bar" aria-hidden="true">{total > 0 ? queue.map(([key, value]) => <span key={key} className={QUEUE_TONES[key] + (value ? "" : " empty")} style={{ flexGrow: value }} />) : <span className="neutral" style={{ flexGrow: 1 }} />}</div>
     <ul className="queue-rows">{queue.map(([key, value]) => row(key, value))}</ul>
     <h3>{d.smsTitle}</h3>
     <div className="sms-tiles">{(["VERIFIED", "WAITING", "UNMATCHED", "AMBIGUOUS"] as const).map((key) => <div key={key} className={"sms-tile " + key.toLowerCase()} title={d.tips.sms[key]}><Bidi className="value">{Number(sms[key]) || 0}</Bidi><span>{(d.sms as Record<string, string>)[key]}</span></div>)}
@@ -224,25 +260,38 @@ function AdjustedNote({ token, shift }: { token: string; shift: Shift }) {
 /** Everything the dashboard counts, for one shift's period. */
 function DashboardNumbers({ token, range }: { token: string; range: { date_from: string; date_to: string; time_from: string; time_to: string } }) {
   const { locale, messages: m } = useI18n(); const role = useRole(); const d = m.dashboard;
-  const { data, error, loading } = useApi<DashboardData>("/dashboard" + query(range), token, true);
-  const workload = useApi<Record<string, number>>("/review-queue/categories" + query(range), token, true).data;
+  const path = "/dashboard" + query(range);
+  const { data, before, of, error, loading } = useApi<DashboardData>(path, token, true);
+  const categories = useApi<Record<string, number>>("/review-queue/categories" + query(range), token, true);
+  const workload = categories.data;
+  // Another shift or day chosen (not the open shift's own hours becoming known):
+  // once its numbers arrive they slide in from the side that time lies on.
+  const { period } = usePeriod();
+  const choice = JSON.stringify(period?.kind === "shift" ? period.shift.id : period);
+  const starts = `${range.date_from} ${range.time_from}`;
+  const [shown, setShown] = useState({ choice: "", starts: "", turn: 0, way: "" });
+  if (data && of === path && (shown.choice !== choice || shown.starts !== starts)) {
+    const moved = shown.choice !== "" && shown.choice !== choice;
+    setShown({ choice, starts, turn: shown.turn + (moved ? 1 : 0), way: moved ? (starts < shown.starts ? " slide-older" : " slide-newer") : shown.way });
+  }
+  const turn = shown.turn;
   const sms = (data?.sms_by_status ?? {}) as Record<string, number>; const n = (value: unknown) => Number(value) || 0;
   const queue = (["ready", "missing", "duplicate", "in_progress", "done"] as const).map((key) => [key, n(workload?.[key])] as const);
   const waiting = queue.reduce((sum, [, value]) => sum + value, 0);
   const received = data ? data.transactions_by_device.reduce((sum, item) => sum + n(item.count), 0) : 0;
   return <>
     <Status loading={loading} error={error} />{data && <>
-      <div className="metric-grid">
-        <MetricCard to={can(role, "page.bank_sms") ? "/bank-sms" : ""} filters={{ "sms.search": "", "sms.status": "", "sms.device": "", "sms.offset": 0 }} tone="money" label={d.smsReceived} tip={d.tips.smsReceived} value={<MoneyValue totals={data.bank_sms_received_totals} locale={locale} />} hint={formatMessage(d.smsReceivedHint, { count: n(data.bank_sms_received_count) })} />
-        <MetricCard to="/transactions" filters={{ "transactions.search": "", "transactions.review": "AUTO_ACCEPTED", "transactions.duplicate": "", "transactions.currency": "", "transactions.offset": 0 }} label={d.confirmedTotal} tip={d.tips.confirmedTotal} value={<MoneyValue totals={data.totals_by_currency} locale={locale} />} hint={<>{formatMessage(d.receiptsCount, { count: n(data.final_transaction_count) })} · {d.autoConfirmed} <Bidi>{n(data.auto_confirmed_count)}</Bidi> · {d.manualConfirmed} <Bidi>{n(data.manual_confirmed_count)}</Bidi></>} />
-        <MetricCard to={can(role, "page.review") ? "/review" : ""} filters={{ "review.search": "", "review.offset": 0 }} tone="review" label={d.notConfirmed} tip={d.tips.notConfirmed} value={<MoneyValue totals={data.review_totals_by_currency} locale={locale} />} hint={<>{formatMessage(d.receiptsCount, { count: n(data.needs_review_count) })}{canReview(role) ? <> · {d.openReview}</> : null}</>} />
-        <MetricCard to={can(role, "page.bank_sms") ? "/bank-sms" : ""} filters={{ "sms.search": "", "sms.status": "MATCHED", "sms.device": "", "sms.offset": 0 }} label={d.smsMatchedCard} tip={d.tips.smsMatched} value={<Bidi>{n(sms.VERIFIED)}</Bidi>} hint={formatMessage(d.smsMatchedHint, { count: received })} />
-        <MetricCard to={can(role, "page.rejected") ? "/rejected" : ""} filters={{ "rejected.search": "", "rejected.offset": 0 }} label={d.rejectedCard} tip={d.tips.rejected} value={<Bidi>{n(data.rejected_count)}</Bidi>} hint={d.rejectedCardHint} />
-        <MetricCard to={can(role, "page.review") ? "/review?category=duplicate" : ""} filters={{ "review.search": "", "review.offset": 0 }} tone="duplicate" label={d.duplicatesPossible} tip={d.tips.duplicatesPossible} value={<Bidi>{n(workload?.duplicate)}</Bidi>} hint={d.duplicatesPossibleHint} />
+      <div className={"metric-grid" + shown.way}>
+        <MetricCard turn={turn} to={can(role, "page.bank_sms") ? "/bank-sms" : ""} filters={{ "sms.search": "", "sms.status": "", "sms.device": "", "sms.offset": 0 }} tone="money" label={d.smsReceived} tip={d.tips.smsReceived} value={<MoneyValue totals={data.bank_sms_received_totals} was={before?.bank_sms_received_totals} locale={locale} />} hint={formatMessage(d.smsReceivedHint, { count: n(data.bank_sms_received_count) })} />
+        <MetricCard turn={turn} to="/transactions" filters={{ "transactions.search": "", "transactions.review": "AUTO_ACCEPTED", "transactions.duplicate": "", "transactions.currency": "", "transactions.offset": 0 }} label={d.confirmedTotal} tip={d.tips.confirmedTotal} value={<MoneyValue totals={data.totals_by_currency} was={before?.totals_by_currency} locale={locale} />} rise={risen(data.totals_by_currency, before?.totals_by_currency, locale)} hint={<>{formatMessage(d.receiptsCount, { count: n(data.final_transaction_count) })} · {d.autoConfirmed} <Bidi>{n(data.auto_confirmed_count)}</Bidi> · {d.manualConfirmed} <Bidi>{n(data.manual_confirmed_count)}</Bidi></>} />
+        <MetricCard turn={turn} to={can(role, "page.review") ? "/review" : ""} filters={{ "review.search": "", "review.offset": 0 }} tone="review" label={d.notConfirmed} tip={d.tips.notConfirmed} value={<MoneyValue totals={data.review_totals_by_currency} was={before?.review_totals_by_currency} locale={locale} />} hint={<>{formatMessage(d.receiptsCount, { count: n(data.needs_review_count) })}{canReview(role) ? <> · {d.openReview}</> : null}</>} />
+        <MetricCard turn={turn} to={can(role, "page.bank_sms") ? "/bank-sms" : ""} filters={{ "sms.search": "", "sms.status": "MATCHED", "sms.device": "", "sms.offset": 0 }} label={d.smsMatchedCard} tip={d.tips.smsMatched} value={<Bidi>{n(sms.VERIFIED)}</Bidi>} hint={formatMessage(d.smsMatchedHint, { count: received })} />
+        <MetricCard turn={turn} to={can(role, "page.rejected") ? "/rejected" : ""} filters={{ "rejected.search": "", "rejected.offset": 0 }} label={d.rejectedCard} tip={d.tips.rejected} value={<Bidi>{n(data.rejected_count)}</Bidi>} hint={d.rejectedCardHint} />
+        <MetricCard turn={turn} to={can(role, "page.review") ? "/review?category=duplicate" : ""} filters={{ "review.search": "", "review.offset": 0 }} tone="duplicate" label={d.duplicatesPossible} tip={d.tips.duplicatesPossible} value={<Bidi>{n(workload?.duplicate)}</Bidi>} hint={d.duplicatesPossibleHint} />
       </div>
       <div className="two-column">
-      <Workload queue={queue} waiting={waiting} sms={sms} unused={n(data.bank_sms_unused_count)} role={role} /><Alerts token={token} /></div>
-      <article className="panel wide"><div className="section-heading"><div><h2>{d.phonesTitle}</h2><p className="subhead">{d.phonesIntro}</p></div></div>{data.transactions_by_device.length ? <div className="table-wrap flush"><table><thead><tr><th>{d.phone}</th><th>{d.received}</th><th>{d.confirmed}</th><th>{d.smsMatchedCol}</th><th>{d.total}</th><th>{d.lastPhoto}</th><th>{d.lastSeen}</th></tr></thead><tbody>{data.transactions_by_device.map((item) => <tr key={item.device_id}><td data-label={d.phone}>{item.device_name}</td><td data-label={d.received}><Bidi>{item.count}</Bidi></td><td data-label={d.confirmed}><Bidi>{n(item.confirmed_count)}</Bidi></td><td data-label={d.smsMatchedCol}><Bidi>{n(item.sms_verified_count)}</Bidi></td><td data-label={d.total}><Amount amount={item.confirmed_amount ?? null} currency="EGP" locale={locale} /></td><td data-label={d.lastPhoto}><span className={"seen " + freshness(item.last_photo_at)}>{ago(item.last_photo_at, locale) || d.never}</span></td><td data-label={d.lastSeen}><span className={"seen " + freshness(item.last_seen_at)}>{ago(item.last_seen_at, locale) || d.never}</span>{phoneNotes(item.health, d, locale).map((note) => <small key={note} className="health-note">{note}</small>)}</td></tr>)}</tbody></table></div> : <p className="empty-inline">{d.noPhones}</p>}</article>
+      <Workload queue={queue} was={categories.before} waiting={waiting} sms={sms} unused={n(data.bank_sms_unused_count)} role={role} /><Alerts token={token} /></div>
+      <article className="panel wide"><div className="section-heading"><div><h2>{d.phonesTitle}</h2><p className="subhead">{d.phonesIntro}</p></div></div>{data.transactions_by_device.length ? <div className="table-wrap flush"><table><thead><tr><th>{d.phone}</th><th>{d.received}</th><th>{d.confirmed}</th><th>{d.smsMatchedCol}</th><th>{d.total}</th><th>{d.lastPhoto}</th><th>{d.lastSeen}</th></tr></thead><tbody>{data.transactions_by_device.map((item) => { const last = before?.transactions_by_device.find((old) => old.device_id === item.device_id); const sent = before !== null && n(item.count) > n(last?.count); const had = before ? n(last?.confirmed_count) : null; return <tr key={item.device_id} className={sent ? "phone-ping" : undefined}><td data-label={d.phone}>{sent && <i key={n(item.count)} className="ping-dot" aria-hidden="true" />}{item.device_name}</td><td data-label={d.received}><Bidi><Rolled value={n(item.count)} was={before ? n(last?.count) : null} /></Bidi></td><td data-label={d.confirmed}><Bidi><Rolled value={n(item.confirmed_count)} was={had} /></Bidi></td><td data-label={d.smsMatchedCol}><Bidi>{n(item.sms_verified_count)}</Bidi></td><td data-label={d.total}><MoneyCount amount={item.confirmed_amount ?? null} from={before ? Number(last?.confirmed_amount ?? 0) : null} currency="EGP" locale={locale} /></td><td data-label={d.lastPhoto}><span className={"seen " + freshness(item.last_photo_at)}>{ago(item.last_photo_at, locale) || d.never}</span></td><td data-label={d.lastSeen}><span className={"seen " + freshness(item.last_seen_at)}>{ago(item.last_seen_at, locale) || d.never}</span>{phoneNotes(item.health, d, locale).map((note) => <small key={note} className="health-note">{note}</small>)}</td></tr>; })}</tbody></table></div> : <p className="empty-inline">{d.noPhones}</p>}</article>
       <article className="panel pulse-panel"><div className="section-heading"><div><h2>{d.activity}</h2><p className="subhead">{d.deviceHealth}</p></div><span className="pulse" aria-hidden="true" /></div><dl className="fact-list"><div title={d.tips.pulse.receiptImages}><dt>{d.receiptImages}</dt><dd><Bidi>{data.receipt_image_activity}</Bidi></dd></div>{data.hidden_image_count > 0 && <div title={d.tips.pulse.hiddenImages}><dt>{d.hiddenImages}</dt><dd><Bidi>{data.hidden_image_count}</Bidi></dd></div>}<div title={d.tips.pulse.smsEvents}><dt>{d.smsEvents}</dt><dd><Bidi>{data.sms_activity}</Bidi></dd></div><div title={d.tips.pulse.pendingProcessing}><dt>{d.pendingProcessing}</dt><dd><Bidi>{data.pending_processing_count}</Bidi></dd></div>{/* Tap through to the images that could not be read, ready to retry. */}<div title={d.tips.pulse.failedProcessing} className={data.processing_failure_count > 0 ? "pulse-link" : undefined}><dt>{data.processing_failure_count > 0 ? <Link to="/processing?status=FAILED">{d.failedProcessing}</Link> : d.failedProcessing}</dt><dd>{data.processing_failure_count > 0 ? <Link to="/processing?status=FAILED" aria-label={d.failedProcessing}><Bidi>{data.processing_failure_count}</Bidi><Icon name="back" size={16} /></Link> : <Bidi>{data.processing_failure_count}</Bidi>}</dd></div></dl></article>
     </>}
   </>;

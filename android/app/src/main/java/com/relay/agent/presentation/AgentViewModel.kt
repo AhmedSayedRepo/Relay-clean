@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.relay.agent.RelayApplication
 import com.relay.agent.domain.SyncOutcome
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,6 +13,11 @@ import kotlinx.coroutines.launch
 
 /** One message for one tap; [id] makes the same text show again on the next tap. */
 data class Notice(val text: String, val id: Long)
+
+/** Where a tapped "Sync now" is: [DONE] shows its tick for a moment. */
+enum class SyncRun { IDLE, RUNNING, DONE }
+
+private const val DONE_SHOWN_MILLIS = 1800L
 
 class AgentViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as RelayApplication
@@ -23,6 +29,9 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
     private val notices = MutableStateFlow<Notice?>(null)
     val notice: StateFlow<Notice?> = notices.asStateFlow()
     private var count = 0L
+
+    private val runs = MutableStateFlow(SyncRun.IDLE)
+    val syncRun: StateFlow<SyncRun> = runs.asStateFlow()
 
     private fun tell(text: String?) {
         if (text != null) notices.value = Notice(text, ++count)
@@ -41,16 +50,30 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sync() {
+        if (runs.value == SyncRun.RUNNING) return
+        runs.value = SyncRun.RUNNING
         viewModelScope.launch {
-            app.controller.sync()
-            val synced = latest()
-            app.controller.upload()
-            val uploaded = latest()
-            app.imageCollector.collect()
-            app.imageUploader.upload()
-            app.controller.refreshPrivacyState()
-            app.scheduler.schedule()
-            tell(uploaded ?: synced)
+            var done = false
+            try {
+                val pulled = app.controller.sync()
+                val synced = latest()
+                val pushed = app.controller.upload()
+                val uploaded = latest()
+                app.imageCollector.collect()
+                val images = app.imageUploader.upload()
+                app.controller.refreshPrivacyState()
+                app.scheduler.schedule()
+                tell(uploaded ?: synced)
+                // The tick only when everything went and nothing is left waiting.
+                done = listOf(pulled, pushed, images).all { it == SyncOutcome.SUCCESS } &&
+                    status.value.queuedEventCount == 0 && status.value.queuedImageCount == 0
+            } finally {
+                runs.value = if (done) SyncRun.DONE else SyncRun.IDLE
+            }
+            if (done) {
+                delay(DONE_SHOWN_MILLIS)
+                runs.compareAndSet(SyncRun.DONE, SyncRun.IDLE)
+            }
         }
     }
 

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -24,8 +25,10 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.graphics.toColorInt
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
@@ -40,6 +43,11 @@ class MainActivity : FragmentActivity() {
     private lateinit var offline: View
     private lateinit var offlineTitle: TextView
     private lateinit var offlineBody: TextView
+    private lateinit var offlineRetry: Button
+    private lateinit var lock: AppLock
+    private lateinit var root: FrameLayout
+    private var lockScreen: LockScreen? = null
+    private var promptDue = false
     private val portal: Uri = (BuildConfig.RELAY_BASE_URL + "operator/").toUri()
 
     // A page's file input (the company logo): WebViews open no picker by
@@ -58,7 +66,11 @@ class MainActivity : FragmentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // The header and the window behind it wear the company colour.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         web = WebView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             settings.javaScriptEnabled = true
@@ -72,7 +84,8 @@ class MainActivity : FragmentActivity() {
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             settings.userAgentString += " RelayOperator/" + BuildConfig.VERSION_NAME
             addJavascriptInterface(FileBridge(this@MainActivity), "RelayAndroid")
-            addJavascriptInterface(FingerprintLogin(this@MainActivity, this), "RelayAuth")
+            lock = AppLock(this@MainActivity, this) { dress() }
+            addJavascriptInterface(lock, "RelayAuth")
             addJavascriptInterface(PullToRefresh(), "RelayRefresh")
             webViewClient = PortalClient()
             webChromeClient = PortalChrome()
@@ -85,7 +98,7 @@ class MainActivity : FragmentActivity() {
             addView(web, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
         offline = offlineView()
-        val root = FrameLayout(this).apply {
+        root = FrameLayout(this).apply {
             addView(refresh, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(offline, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
@@ -101,7 +114,9 @@ class MainActivity : FragmentActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (web.canGoBack()) {
+                    if (lockScreen != null) {
+                        moveTaskToBack(true)
+                    } else if (web.canGoBack()) {
                         web.goBack()
                     } else {
                         finish()
@@ -136,6 +151,88 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        dress()
+        // Away for a while: ask again. A short trip (a call, a copy) doesn't.
+        val left = leftAt
+        if (left != null && SystemClock.elapsedRealtime() - left >= LOCK_AFTER_MS) {
+            proven = false
+        }
+        leftAt = null
+        if (proven) {
+            hideLock()
+        } else if (lock.mustLock()) {
+            showLock()
+        } else {
+            proven = true
+        }
+    }
+
+    override fun onStop() {
+        leftAt = SystemClock.elapsedRealtime()
+        super.onStop()
+    }
+
+    private fun showLock() {
+        if (lockScreen == null) {
+            val screen = LockScreen(this)
+            screen.onOpen = { unlock() }
+            screen.onPassword = { usePassword() }
+            root.addView(screen, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            lockScreen = screen
+        }
+        // Hidden from screen readers too until the lock opens.
+        web.visibility = View.INVISIBLE
+        promptDue = true
+    }
+
+    private fun hideLock() {
+        lockScreen?.let { root.removeView(it) }
+        lockScreen = null
+        web.visibility = View.VISIBLE
+    }
+
+    private fun unlock() {
+        if (!lock.available()) {
+            lockScreen?.showProblem()
+            return
+        }
+        lock.ask(R.string.lock_prompt_title) { accepted ->
+            if (accepted) {
+                proven = true
+                hideLock()
+            }
+        }
+    }
+
+    /** The other way in: sign out here, then the portal's own sign-in form. */
+    private fun usePassword() {
+        lockScreen?.busy()
+        web.evaluateJavascript(
+            "fetch('/api/v1/auth/logout',{method:'POST',credentials:'same-origin'})",
+            null
+        )
+        web.postDelayed({
+            // Removed here too, in case the server could not be reached.
+            lock.dropSession()
+            proven = true
+            hideLock()
+            web.loadUrl(portal.toString())
+        }, SIGN_OUT_MS)
+    }
+
+    /** The window behind the page and the app's own screens, in the last look. */
+    private fun dress() {
+        val look = Look.read(this)
+        window.setBackgroundDrawable(look.brand.toDrawable())
+        offline.background = look.page()
+        offlineTitle.setTextColor(look.ink)
+        offlineBody.setTextColor(look.soft)
+        offlineRetry.setTextColor(look.onBrand)
+        offlineRetry.background = look.button(14 * resources.displayMetrics.density)
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         web.saveState(outState)
@@ -149,6 +246,11 @@ class MainActivity : FragmentActivity() {
         web.onResume()
         SelfInstaller.foreground = true
         UpdateCheck.runAgain(this)
+        // The fingerprint prompt comes up by itself; the button is for trying again.
+        if (promptDue) {
+            promptDue = false
+            unlock()
+        }
     }
 
     override fun onPause() {
@@ -166,7 +268,6 @@ class MainActivity : FragmentActivity() {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         visibility = View.GONE
-        setBackgroundColor(getColor(R.color.surface))
         val pad = (24 * resources.displayMetrics.density).toInt()
         setPadding(pad, pad, pad, pad)
         addView(
@@ -174,7 +275,6 @@ class MainActivity : FragmentActivity() {
                 offlineTitle = this
                 setText(R.string.offline_title)
                 textSize = 22f
-                setTextColor(getColor(R.color.brand))
                 gravity = Gravity.CENTER
             }
         )
@@ -189,6 +289,9 @@ class MainActivity : FragmentActivity() {
         )
         addView(
             Button(context).apply {
+                offlineRetry = this
+                isAllCaps = false
+                stateListAnimator = null
                 setText(R.string.retry)
                 setOnClickListener {
                     offline.visibility = View.GONE
@@ -255,5 +358,14 @@ class MainActivity : FragmentActivity() {
                 offline.visibility = View.VISIBLE
             }
         }
+    }
+
+    private companion object {
+        const val SIGN_OUT_MS = 1500L
+
+        // For as long as the app's process lives, so that a recreated screen
+        // neither asks again nor forgets how long the app was away.
+        var proven = false
+        var leftAt: Long? = null
     }
 }

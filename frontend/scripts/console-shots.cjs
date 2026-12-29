@@ -14,12 +14,16 @@ const devices = { items: [
   { id: "d1", name: "Cashier phone 1", status: "ACTIVE", last_seen_at: iso(-3), external_device_id: "phone-3fa91c", app_version: "0.6.0", configuration_version: 4, transaction_count: 148, duplicate_count: 2, needs_review_count: 5, configuration: { sms_enabled: false, image_rules: 1 } },
   { id: "d2", name: "Bank SMS phone", status: "ACTIVE", last_seen_at: iso(-1), external_device_id: "phone-77b20e", app_version: "0.6.0", configuration_version: 2, transaction_count: 0, duplicate_count: 0, needs_review_count: 0, configuration: { sms_enabled: true, sms_rules: 2 } },
 ], total: 2, limit: 100, offset: 0 };
-const dashboard = { date_from: "2026-10-23", date_to: "2026-10-29", final_transaction_count: 142, reviewed_count: 131, needs_review_count: 5, duplicate_group_count: 2, duplicate_candidate_count: 3, processing_failure_count: 1, pending_processing_count: 4, receipt_image_activity: 151, sms_activity: 139, totals_by_currency: [{ currency: "EGP", transaction_count: 142, amount: "418350.00" }] };
+const dashboard = { date_from: "2026-10-23", date_to: "2026-10-29", final_transaction_count: 142, reviewed_count: 131, needs_review_count: 5, duplicate_group_count: 2, duplicate_candidate_count: 3, processing_failure_count: 1, pending_processing_count: 4, hidden_image_count: 0, processing_by_status: [], activity_by_source: [], transactions_by_device: [], receipt_image_activity: 151, sms_activity: 139, totals_by_currency: [{ currency: "EGP", transaction_count: 142, amount: "418350.00" }] };
 
 function api(url, method) {
   const p = new URL(url).pathname.replace("/api/v1", "");
   if (p === "/auth/recovery-options") return { email_reset: true };
-  if (p === "/auth/login") return { access_token: "t", token_type: "bearer", expires_in: 900 };
+  if (p === "/auth/login") {
+    // A made-up token that is not expired, so the console stays signed in.
+    const now = Math.floor(Date.now() / 1000);
+    return { access_token: ["x", Buffer.from(JSON.stringify({ iat: now, exp: now + 3600 })).toString("base64url"), "x"].join("."), token_type: "bearer", expires_in: 900 };
+  }
   if (p === "/auth/recovery-code") return { email: "owner@example.com" };
   if (p === "/auth/me") return { id: "u1", email: "owner@example.com", is_active: true, created_at: iso(-9000) };
   if (p === "/auth/recovery-codes") return method === "POST" ? { codes: ["K7QF-2MXH-9RTD", "PW4N-ZC8B-3JYE", "HG6V-TA2S-WQ5M", "B9RE-XK3P-7NDF", "MZ2C-Y8WH-4TGA", "QD5J-N7VB-2KXR", "T3HW-6PZM-9ECS", "XA8K-4RFQ-7YBN", "E2NT-M9GD-5HWV", "VR7Y-3CJK-8QPZ"] } : { remaining: 3 };
@@ -35,7 +39,7 @@ function api(url, method) {
   const browser = await chromium.launch();
   async function open(name, { width = 1440, height = 900, locale = "en", theme = "light", hash = "", steps = async () => {} } = {}) {
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
-    await context.addInitScript(([l, t]) => { localStorage.setItem("relay.locale", l); localStorage.setItem("relay.theme", t); }, [locale, theme]);
+    await context.addInitScript(([l, t]) => { localStorage.setItem("relay.locale", l); localStorage.setItem("relay.theme", t); localStorage.setItem("relay.whatsNewSeen", "1.1.6"); }, [locale, theme]);
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -50,7 +54,7 @@ function api(url, method) {
     });
     await page.goto("http://relay.test/operator/" + hash);
     await page.waitForLoadState("networkidle");
-    await steps(page);
+    try { await steps(page); } catch (e) { errors.push(String(e).slice(0, 200)); errors.push("PAGE " + (await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 300)))); }
     await page.waitForTimeout(250);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     await page.screenshot({ path: path.join(out, name + ".png"), fullPage: true });
@@ -59,19 +63,18 @@ function api(url, method) {
   }
   const signIn = async (page) => { await page.fill("input[name=email]", "owner@example.com"); await page.fill("input[name=password]", "x"); await page.click("form button[type=submit]"); await page.waitForTimeout(400); };
   const go = (where) => async (page) => { await signIn(page); await page.evaluate((h) => { location.hash = h; }, where); await page.waitForTimeout(500); };
-  await open("login-en-light");
-  await open("login-ar-dark", { locale: "ar", theme: "dark" });
-  await open("login-mobile-en", { width: 390, height: 844 });
-  await open("recover-choose-en", { steps: async (p) => { await p.click("button.forgot"); } });
-  await open("recover-code-done-ar", { locale: "ar", width: 390, height: 844, steps: async (p) => { await p.click("button.forgot"); await p.click(".choice >> nth=0"); await p.fill("input[name=code]", "K7QF-2MXH-9RTD"); await p.click("form button[type=submit]"); await p.waitForTimeout(300); } });
-  await open("reset-link-en-dark", { theme: "dark", hash: "#/reset-password?token=abcdefghijklmnopqrstuvwxyz012345" });
-  await open("dashboard-en-light", { steps: go("#/") });
-  await open("dashboard-ar-dark-mobile", { locale: "ar", theme: "dark", width: 390, height: 844, steps: go("#/") });
-  await open("devices-en-light", { steps: go("#/devices") });
-  await open("devices-add-en", { steps: async (p) => { await go("#/devices")(p); await p.click(".page-actions button"); } });
-  await open("link-dialog-en-light", { steps: async (p) => { await go("#/devices")(p); await p.click(".device-actions button.with-icon >> nth=0"); await p.waitForTimeout(400); } });
-  await open("link-dialog-ar-dark-mobile", { locale: "ar", theme: "dark", width: 390, height: 844, steps: async (p) => { await go("#/devices")(p); await p.click(".device-actions button.with-icon >> nth=0"); await p.waitForTimeout(400); } });
-  await open("account-en-light", { steps: async (p) => { await go("#/account")(p); await p.fill("input[name=password] >> nth=-1", "x"); await p.click(".inline-confirm button"); await p.waitForTimeout(300); } });
-  await open("account-ar-dark", { locale: "ar", theme: "dark", steps: go("#/account") });
+  const home = go("#/");
+  const fold = async (p) => { await home(p); await p.click(".rail-toggle"); };
+  await open("rail-ar-open", { locale: "ar", steps: home });
+  await open("rail-ar-folded", { locale: "ar", steps: fold });
+  await open("rail-en-open", { steps: home });
+  await open("rail-en-folded-dark", { theme: "dark", steps: fold });
+  await open("rail-ar-folded-short", { locale: "ar", height: 600, steps: fold });
+  await open("rail-ar-phone-menu", { locale: "ar", width: 390, height: 844, steps: async (p) => { await home(p); await p.click(".tab-bar button", { timeout: 5000 }); await p.waitForTimeout(400); } });
+  // The tightest four-column layout, then the same with a much bigger amount.
+  await open("total-ar-1120", { locale: "ar", width: 1120, steps: home });
+  dashboard.totals_by_currency[0].amount = "12418350.75";
+  await open("total-ar-1120-big", { locale: "ar", width: 1120, steps: home });
+  await open("total-en-1440-big", { steps: home });
   await browser.close();
 })();

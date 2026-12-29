@@ -1,8 +1,7 @@
-"""A company's look: its logo and one main colour, set by the platform owner,
-shown in the portal, the shift report email and the receipts app. In the
-portal the company may also pick an accent (the side menu's edges and marks)
-and the text colour on its main colour; the platform owner or the company's
-admin sets those.
+"""A company's look: its logo and one main colour, set by the platform owner
+or the company's admin, shown in the portal, the shift report email and the
+receipts app. In the portal the company may also pick an accent (the side
+menu's edges and marks) and the text colour on its main colour.
 
 Logos are small images kept in the database and served at a public,
 versioned URL (an email's image has no sign-in). They are not secret.
@@ -63,29 +62,6 @@ class Keep:
 
 
 KEEP = Keep()
-
-
-async def save_colors(
-    session: AsyncSession,
-    company: UUID,
-    *,
-    color: str | None,
-    accent: str | None,
-    text_color: str | None,
-    by: UUID | None,
-) -> BrandingRow:
-    """Only the portal's colours (the logo and watermark stay)."""
-    return await save_branding(
-        session,
-        company,
-        color=color,
-        logo=None,
-        logo_type=None,
-        keep_logo=True,
-        by=by,
-        accent=accent,
-        text_color=text_color,
-    )
 
 
 class BadLogo(ValueError):
@@ -201,11 +177,22 @@ async def device_branding(
 ) -> dict[str, str | None]:
     tenant = await session.get(TenantRow, company) if company else None
     row = await session.get(BrandingRow, company) if company else None
-    if tenant is None or row is None or (row.color is None and row.logo is None):
+    if (
+        tenant is None
+        or row is None
+        or (
+            row.color is None
+            and row.logo is None
+            and row.accent is None
+            and row.text_color is None
+        )
+    ):
         return {"name": None, "color": None, "logo_url": None, "logo_version": None}
     return {
         "name": tenant.name_ar or tenant.name,
         "color": readable(row.color) if row.color else None,
+        "accent": row.accent,
+        "text_color": row.text_color,
         "logo_url": logo_path(tenant.id, row),
         "logo_version": row.logo_version,
     }
