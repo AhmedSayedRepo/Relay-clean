@@ -1,5 +1,6 @@
-"""A company's look: logo and main colour, set by the platform owner and
-shown in the portal, the shift report email and the receipts app."""
+"""A company's look: logo and main colour, set by the platform owner or the
+company's admin and shown in the portal, the shift report email and the
+receipts app."""
 
 import base64
 from datetime import date
@@ -178,3 +179,38 @@ async def test_accent_and_text_colour_by_the_owner_and_the_company_admin(
         "/api/v1/settings/colors", headers=auth_headers, json={"accent": "red"}
     )
     assert bad.status_code == 422
+
+
+async def test_the_company_admin_sets_its_logo_and_watermark(app, client, auth_headers):
+    outbox = await _owner(app)
+    other, owner = await _company_with_owner(
+        client, auth_headers, outbox, "Sweet Corner", "boss@sweet.eg"
+    )
+    url = "/api/v1/settings/colors"
+    saved = await client.put(url, headers=owner, json={"logo": _logo()})
+    assert saved.status_code == 200, saved.text
+    look = (await client.get("/api/v1/branding", headers=owner)).json()
+    assert look["logo_url"].startswith(f"/api/v1/branding/{other}/logo?v=")
+    assert look["watermark"] is True
+    # Its own company only.
+    assert (await client.get("/api/v1/branding", headers=auth_headers)).json()[
+        "logo_url"
+    ] is None
+
+    # Watermark off, then colours alone: the logo and the switch stay.
+    await client.put(url, headers=owner, json={"watermark": False})
+    await client.put(url, headers=owner, json={"color": "#2f6b2f"})
+    kept = (await client.get("/api/v1/branding", headers=owner)).json()
+    assert kept["logo_url"] == look["logo_url"] and kept["watermark"] is False
+
+    # Not an image: refused, and the logo stays. Null: removed.
+    bad = await client.put(url, headers=owner, json={"logo": _logo(b"<svg/>")})
+    assert bad.status_code == 422
+    # A logo near the largest allowed is not turned away for its size.
+    large = PNG + b"\x00" * (200 * 1024)
+    big = await client.put(url, headers=owner, json={"logo": _logo(large)})
+    assert big.status_code == 200, big.text
+    await client.put(url, headers=owner, json={"logo": None})
+    assert (await client.get("/api/v1/branding", headers=owner)).json()[
+        "logo_url"
+    ] is None

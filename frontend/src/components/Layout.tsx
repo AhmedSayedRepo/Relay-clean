@@ -29,7 +29,7 @@ const operatorApp = typeof navigator !== "undefined" ? /RelayOperator\/([\w.-]+)
 
 export function AppsLink() {
   const { locale, messages: m } = useI18n();
-  return <a className="apps-link" href={locale === "en" ? LANDING + "en/" : LANDING} target="_blank" rel="noopener noreferrer">
+  return <a className="apps-link" title={m.common.getApps} href={locale === "en" ? LANDING + "en/" : LANDING} target="_blank" rel="noopener noreferrer">
     <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="7" y="3" width="10" height="18" rx="2.5" /><path d="M12 8v6" /><path d="m9.5 11.5 2.5 2.5 2.5-2.5" /></svg>
     <span>{m.common.getApps}</span></a>;
 }
@@ -65,6 +65,14 @@ function useNarrow(query = "(max-width: 850px)") {
     return () => media.removeEventListener("change", change);
   }, [query]);
   return narrow;
+}
+
+/** The side menu folded to its icons (wide screens); remembered on this device. */
+const RAIL_KEY = "relay.rail";
+function useFoldedRail() {
+  const [folded, setFolded] = useState(() => { try { return localStorage.getItem(RAIL_KEY) === "folded"; } catch { return false; } });
+  const toggle = () => { const next = !folded; setFolded(next); try { localStorage.setItem(RAIL_KEY, next ? "folded" : "open"); } catch { /* private mode */ } };
+  return [folded, toggle] as const;
 }
 
 /** The page's help topic: the one help button in the top bar opens it. */
@@ -143,14 +151,17 @@ function BranchMenu({ manage }: { manage: boolean }) {
 export function Layout({ signOut, token }: { signOut: () => void; token: string }) {
   const { locale, messages: m } = useI18n(); const { chosen } = useBranches(); const [open, setOpen] = useState(false); const [topic, setTopic] = useState("dashboard-overview"); const access = useRole(); const role = access.role;
   const railCompany = access.companies?.find((item) => item.id === access.company); const { pathname } = useLocation(); const narrow = useNarrow();
+  const [folded, toggleRail] = useFoldedRail();
+  // Icons alone show their name on hover.
+  const tip = (label: string) => folded && !narrow ? label : undefined;
   const visible = (key: string) => can(access, pageKey[key]);
   const current = routes.find((key, index) => index > 0 && (pathname === paths[index] || pathname.startsWith(paths[index] + "/")));
   const blocked = current !== undefined && !visible(current);
   // In the Operator app: no pull to refresh while the menu is open, so
   // scrolling the menu never reloads the page.
   useEffect(() => { (window as { RelayRefresh?: { allow(allowed: boolean): void } }).RelayRefresh?.allow(!open); }, [open]);
-  return <div className="app-shell"><a className="skip-link" href="#main-content">{m.common.skip}</a>
-    <aside className={"side-rail" + (open ? " open" : "")}><NavLink className="brand" to="/" aria-label={m.common.appName + " " + m.navigation.dashboard} onClick={() => setOpen(false)}>{access.logo ? <><img className="company-logo" src={access.logo} alt="" /><b>{railCompany ? <bdi>{companyName(railCompany, locale)}</bdi> : m.common.appName}</b></> : <><RelayMark /><b>{railCompany ? <bdi>{companyName(railCompany, locale)}</bdi> : m.common.appName}</b></>}</NavLink><p className="rail-caption">{m.common.secureEvidence}</p><nav className="primary-nav" aria-label={m.common.workspace}>{routes.map((key, index) => visible(key) && <NavLink end={index === 0} key={key} to={paths[index]} onClick={() => setOpen(false)}><Icon name={key} /><span>{m.navigation[key]}</span></NavLink>)}{access.platform && <NavLink className="platform-link" to="/platform" onClick={() => setOpen(false)}><Icon name="company" /><span>{m.navigation.platform}</span></NavLink>}</nav><AppsLink /><RailArt /><div className="signal-mark"><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />{/* One version: the Operator app's inside it, the portal's in a browser. */}<small className="app-version" dir="ltr" title={operatorApp ? "Relay Operator" : "Relay"}>v{operatorApp || __APP_VERSION__}</small></div></aside>
+  return <div className={"app-shell" + (folded ? " rail-folded" : "")}><a className="skip-link" href="#main-content">{m.common.skip}</a>
+    <aside className={"side-rail" + (open ? " open" : "")}><NavLink className="brand" to="/" aria-label={m.common.appName + " " + m.navigation.dashboard} onClick={() => setOpen(false)}>{access.logo ? <><img className="company-logo" src={access.logo} alt="" /><b>{railCompany ? <bdi>{companyName(railCompany, locale)}</bdi> : m.common.appName}</b></> : <><RelayMark /><b>{railCompany ? <bdi>{companyName(railCompany, locale)}</bdi> : m.common.appName}</b></>}</NavLink><div className="rail-under"><p className="rail-caption">{m.common.secureEvidence}</p><button type="button" className="rail-toggle" aria-expanded={!folded} aria-label={folded ? m.common.expandMenu : m.common.collapseMenu} title={folded ? m.common.expandMenu : m.common.collapseMenu} onClick={toggleRail}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m11 7-5 5 5 5" /><path d="m18 7-5 5 5 5" /></svg></button></div><nav className="primary-nav" aria-label={m.common.workspace}>{routes.map((key, index) => visible(key) && <NavLink end={index === 0} key={key} to={paths[index]} title={tip(m.navigation[key])} onClick={() => setOpen(false)}><Icon name={key} /><span>{m.navigation[key]}</span></NavLink>)}{access.platform && <NavLink className="platform-link" to="/platform" title={tip(m.navigation.platform)} onClick={() => setOpen(false)}><Icon name="company" /><span>{m.navigation.platform}</span></NavLink>}</nav><AppsLink /><RailArt /><div className="signal-mark"><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />{/* One version: the Operator app's inside it, the portal's in a browser. */}<small className="app-version" dir="ltr" title={operatorApp ? "Relay Operator" : "Relay"}>v{operatorApp || __APP_VERSION__}</small></div></aside>
     <header className="topbar"><button className="menu-button" type="button" aria-label={m.common.menu} aria-expanded={open} onClick={() => setOpen((value) => !value)}><Icon name="menu" /></button>
       <div className="top-context"><AccountMenu email={access.email} role={m.users.roles[role]} signOut={signOut} /><BranchMenu manage={visible("emailSettings")} /></div>
       <div className="top-actions"><PreferenceControls /><span className="top-sep" aria-hidden="true" /><HelpDialog key={topic} topicId={topic} iconOnly /></div></header>

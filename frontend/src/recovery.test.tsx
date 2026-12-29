@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { Account } from "./account";
-import { LinkPhoneDialog, QrCode } from "./components/LinkPhone";
+import { LINK_CHECK_MS, LinkPhoneDialog, QrCode } from "./components/LinkPhone";
 import { I18nProvider } from "./i18n";
 import { ThemeProvider } from "./preferences";
 
@@ -75,6 +75,19 @@ describe("account recovery and phone linking", () => {
     expect(screen.getByText(/^(9|10):\d\d$/)).toBeInTheDocument();
     expect(bodies).toEqual([{ replace_existing: false }, { replace_existing: true }]);
   });
+
+  it("says the phone is linked once it has scanned the code", async () => {
+    let scanned = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation((request, init) => {
+      if (String(request).endsWith("/state")) return json({ enrolled_at: scanned ? "2026-12-28T10:00:00Z" : null });
+      expect(init?.method).toBe("POST");
+      scanned = true;
+      return json({ challenge_id: "c1", challenge: "c1.secret-value", device_id: "d1", expires_at: new Date(Date.now() + 600000).toISOString() }, 201);
+    });
+    renderRelay(<LinkPhoneDialog deviceId="d1" name="Front desk" token="token" open onOpenChange={() => undefined} />);
+    expect(await screen.findByRole("img", { name: "QR code for the one-time enrollment code" })).toBeInTheDocument();
+    expect(await screen.findByText("Phone linked", {}, { timeout: LINK_CHECK_MS + 2000 })).toBeInTheDocument();
+  }, LINK_CHECK_MS + 4000);
 
   it("draws a QR symbol whose quiet zone surrounds the modules", () => {
     const { container } = render(<QrCode value="c1.secret" label="code" />);
