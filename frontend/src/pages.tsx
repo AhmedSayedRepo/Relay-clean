@@ -339,7 +339,7 @@ function repeatGroups(items: Transaction[]): Transaction[][] {
 }
 
 /** A receipt's review reason with its amount and open fields filled in. */
-function reasonText(item: Transaction, reasons: Record<string, string>, fields: Record<string, string>, locale: string): string | null {
+function reasonText(item: Transaction, reasons: Record<string, string>, fields: Record<string, string>, locale: Locale): string | null {
   if (!item.status_reason) return null;
   const blocking = (item.resolution_result as { blocking_fields?: unknown } | null | undefined)?.blocking_fields;
   const open = Array.isArray(blocking) ? blocking.map((name) => fields[String(name)] ?? String(name)).join(locale === "ar" ? "، " : ", ") : "";

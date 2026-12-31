@@ -618,15 +618,15 @@ def _old_receipt(
     state = (
         "confirmed"
         if tag.get("confirmed_at")
-        else "no_sms"
-        if tag.get("no_sms")
-        else None
+        else "no_sms" if tag.get("no_sms") else None
     )
     return {
         # Confirmed later is new news, so a new key.
-        "key": f"old_{state}:{candidate_id}"
-        if state == "confirmed"
-        else f"old:{candidate_id}",
+        "key": (
+            f"old_{state}:{candidate_id}"
+            if state == "confirmed"
+            else f"old:{candidate_id}"
+        ),
         "state": state,
         "kind": "old_receipt",
         "id": str(candidate_id),
