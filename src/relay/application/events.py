@@ -90,10 +90,16 @@ class EventService:
                 # Caught up from the phone's inbox: the app names those events
                 # after their content (UUID version 3, live ones are random,
                 # version 4). One already stored (sent live, or before a
-                # reinstall) is not stored twice. Live SMS are never skipped:
-                # two equal payments can bring two equal SMS.
-                if value.event_id.version == 3 and await self.uow.events.same_sms_seen(
-                    device_id, value.occurred_at, value.sender, value.body
+                # reinstall) is not stored twice. The catch-up can also win the
+                # race, so a live SMS is skipped when the inbox copy is already
+                # in, but never for another live one: two equal payments can
+                # bring two equal SMS.
+                if await self.uow.events.same_sms_seen(
+                    device_id,
+                    value.occurred_at,
+                    value.sender,
+                    value.body,
+                    caught_up_only=value.event_id.version != 3,
                 ):
                     counts["duplicate"] += 1
                     results.append(ItemResult(supplied_id, "duplicate"))

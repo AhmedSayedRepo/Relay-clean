@@ -177,6 +177,17 @@ class SqlSmsVerificationRepository:
         )
         return SmsDirection(value) if value in ("IN", "OUT") else SmsDirection.IN
 
+    async def checks_money_sent(self) -> bool:
+        found = await self.session.scalar(
+            select(DeviceRow.id)
+            .where(
+                DeviceRow.sms_direction == SmsDirection.OUT.value,
+                DeviceRow.deleted_at.is_(None),
+            )
+            .limit(1)
+        )
+        return found is not None
+
     async def set_sms_sources(
         self,
         device_id: UUID,

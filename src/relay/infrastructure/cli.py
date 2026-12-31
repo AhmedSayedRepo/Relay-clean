@@ -1616,6 +1616,18 @@ def _primary_wait() -> timedelta:
         return timedelta(0)
 
 
+async def _count_on(database: Database, candidate_id: UUID, moment: datetime) -> None:
+    async with database.session() as session:
+        row = await session.scalar(
+            select(ReceiptCandidateRow)
+            .where(ReceiptCandidateRow.id == candidate_id)
+            .with_for_update()
+        )
+        if row is not None:
+            row.counted_at = moment
+            await session.commit()
+
+
 async def _suggest_amount(
     database: Database, candidate_id: UUID, amount: str, reader: str = TEXT_READER
 ) -> dict[str, Any] | None:
@@ -1790,6 +1802,11 @@ async def auto_confirm(
        rejected as its copy when no other bank SMS of that amount is free
        and the bank phones are connected; with a free one, it confirms it.
 
+    A receipt whose printed date is days before it arrived (an old one) is
+    checked the same way against the day it was paid, counts in the shift
+    open when that SMS came, and is never rejected. One whose reference was
+    on an earlier day's receipt stays in Review.
+
     Everything else stays in Review. Auto-confirmed receipts are tagged and
     never used for training.
 
@@ -1797,6 +1814,7 @@ async def auto_confirm(
     still against every other receipt of its day."""
     from relay.application.errors import Conflict
     from relay.infrastructure.email_settings import recipient
+    from relay.infrastructure.mashaweer import fee_windows, photo_candidates
     from relay.infrastructure.text_recheck import (
         VERSION,
         pending,
@@ -1816,6 +1834,10 @@ async def auto_confirm(
     async with database.session() as session:
         reviewer = await company_admin(session)
         owner = await recipient(session)
+        # Mashaweer's fees: only an SMS near the time each was sent backs it.
+        fee_near = await fee_windows(session)
+        # Mashaweer's photos pay for today's orders: an old one is left alone.
+        from_mashaweer = await photo_candidates(session)
         rows = (
             await session.execute(
                 select(
@@ -1826,6 +1848,7 @@ async def auto_confirm(
                     ReceiptCandidateRow.review_status,
                     RawEventRow.occurred_at,
                     ReceiptCandidateRow.created_at,
+                    ReceiptCandidateRow.counted_at,
                 )
                 .join(RawEventRow, RawEventRow.id == ReceiptCandidateRow.raw_event_id)
                 .where(
@@ -1870,11 +1893,21 @@ async def auto_confirm(
     status_of = {row[0]: row[4] for row in rows}
     device_of = {row[0]: row[1] for row in rows}
     arrived = {row[0]: row[6] for row in rows}
+    # The day each counts on: an old receipt already confirmed, its SMS's day.
+    counted = {
+        row[0]: row[7]
+        for row in rows
+        if row[7] is not None and row[4] == ReviewStatus.AUTO_ACCEPTED.value
+    }
 
     # Every receipt of the day, confirmed or waiting, for the repeat check.
     known = [
-        (candidate_id, _local_day(folder_at, settings), facts(resolution, machine))
-        for candidate_id, _, resolution, machine, _, folder_at, _ in rows
+        (
+            candidate_id,
+            _local_day(counted.get(candidate_id, folder_at), settings),
+            facts(resolution, machine),
+        )
+        for candidate_id, _, resolution, machine, _, folder_at, _, _ in rows
     ]
 
     def repeats(
@@ -1939,6 +1972,9 @@ async def auto_confirm(
         Same-reference copies are judged among themselves first; the original
         of a group is a confirmed one, else the best ranked (rank)."""
         matches = repeats(candidate_id, day, mine)
+        if candidate_id in fee_near:
+            # Fees are all the same amount: that alone makes no copy.
+            matches = [match for match in matches if match[0] != "amount"]
         group = [match for match in matches if match[0] == "reference"] or matches
         if not group:
             return None
@@ -1950,7 +1986,7 @@ async def auto_confirm(
 
     first_seen = {
         candidate_id: aware(folder_at)
-        for candidate_id, _, _, _, _, folder_at, _ in rows
+        for candidate_id, _, _, _, _, folder_at, _, _ in rows
     }
 
     def stale(
@@ -2156,6 +2192,7 @@ async def auto_confirm(
         status,
         folder_at,
         created_at,
+        _,
     ) in rows:
         if only is not None and candidate_id != only:
             continue
@@ -2195,15 +2232,35 @@ async def auto_confirm(
             await waiting(candidate_id, resolution, "paddle_reading")
             continue
         old = stale(candidate_id, folder_at, resolution, machine)
+        # The day an old receipt says it was paid, when its SMS is looked for.
+        paid_on: str | None = None
+        noted_old = resolution.get("old_receipt")
         if old is not None:
-            # Never confirmed by itself: it waits in Review with a red warning
-            # (dashboard, email, and the Copies list on Transactions).
-            if _without_at(resolution.get("old_receipt")) != old:
-                await _tag(database, candidate_id, "old_receipt", old)
+            # A red warning (dashboard and the Copies list on Transactions).
             counts["old"] += 1
-            continue
-        if resolution.get("old_receipt") is not None:
+            if not isinstance(noted_old, dict) or any(
+                noted_old.get(key) != value for key, value in old.items()
+            ):
+                noted_old = old
+                await _tag(database, candidate_id, "old_receipt", old)
+            # Its reference was seen before: a repeat, only a person decides.
+            if old["kind"] != "date" or candidate_id in from_mashaweer:
+                continue
+            paid_on = old["paid_on"]
+        elif noted_old is not None:
             await _untag(database, candidate_id, "old_receipt")
+        old_tag: dict[str, Any] = old or {}
+        arrival_day = _local_day(folder_at, settings)
+        day = paid_on or arrival_day
+        # The moment whose day the bank SMS is looked for on.
+        match_at = aware(folder_at)
+        if paid_on is not None:
+            paid_start = datetime.combine(
+                date.fromisoformat(paid_on),
+                datetime.min.time(),
+                ZoneInfo(settings.receipt_timezone),
+            )
+            match_at = (paid_start + timedelta(hours=12)).astimezone(UTC)
         unclear = False
         if owner is not None:
             name, phone = owner
@@ -2291,9 +2348,7 @@ async def auto_confirm(
             texts = machine.get(TEXT_VERSION) if isinstance(machine, dict) else None
             for read, other_reader in ((texts, TEXT_READER), (helper, HELPER_READER)):
                 derived = _piaster_amount(read)
-                if derived is not None and alone(
-                    candidate_id, _local_day(folder_at, settings), derived
-                ):
+                if derived is not None and alone(candidate_id, day, derived):
                     core = {"amount": derived, "currency": currency}
                     piaster_reader = other_reader
                     break
@@ -2310,7 +2365,6 @@ async def auto_confirm(
         )
         if scaled is not None:
             core = core | {"amount": scaled}
-        day = _local_day(folder_at, settings)
         # "قيد التنفيذ": sent, not settled yet. Its bank SMS may come hours
         # (up to two days) later, so any SMS in that span backs it.
         is_pending = pending(
@@ -2318,8 +2372,15 @@ async def auto_confirm(
             + "\n"
             + (str(helper["text"]) if helper is not None else "")
         )
-        pending_span = (
-            (aware(folder_at) - timedelta(hours=1), aware(folder_at) + PENDING_WAIT)
+        pending_span = fee_near.get(candidate_id) or (
+            (
+                (
+                    match_at - timedelta(hours=12),
+                    match_at + timedelta(hours=12) + PENDING_WAIT,
+                )
+                if paid_on is not None
+                else (match_at - timedelta(hours=1), match_at + PENDING_WAIT)
+            )
             if is_pending
             else None
         )
@@ -2333,6 +2394,15 @@ async def auto_confirm(
             if isinstance(resolution.get("repeat_cleared"), dict)
             else repeated(candidate_id, day, mine)
         )
+        if (
+            paid_on is not None
+            and repeat is None
+            and not isinstance(resolution.get("repeat_cleared"), dict)
+        ):
+            # The same old receipt sent twice today: the reference shows it.
+            today = repeated(candidate_id, arrival_day, mine)
+            if today is not None and today[0] == "reference":
+                repeat = today
         if (
             repeat is not None
             and repeat[0] != "reference"
@@ -2370,23 +2440,27 @@ async def auto_confirm(
                     candidate_id,
                     core["amount"],
                     core["currency"],
-                    aware(folder_at),
+                    match_at,
                     frozenset(used),
                     evening_before(
-                        candidate_id, folder_at, day, resolution, core["amount"]
+                        candidate_id, match_at, day, resolution, core["amount"]
                     ),
+                    fee_near.get(candidate_id),
                 )
             if free is None:
-                from relay.infrastructure.copies import reject_copies
+                if paid_on is None:
+                    from relay.infrastructure.copies import reject_copies
 
-                tag = {"day": day, "kind": "same_payment", "with": str(same)}
-                await _tag(database, candidate_id, "possible_repeat", tag)
-                async with database.session() as session:
-                    await reject_copies(
-                        session, [candidate_id], reviewer, automatic=True
-                    )
-                counts["copies"] += 1
-                continue
+                    tag = {"day": day, "kind": "same_payment", "with": str(same)}
+                    await _tag(database, candidate_id, "possible_repeat", tag)
+                    async with database.session() as session:
+                        await reject_copies(
+                            session, [candidate_id], reviewer, automatic=True
+                        )
+                    counts["copies"] += 1
+                    continue
+                # An old one is held in Review, never rejected.
+                repeat = ("sender", same)
             # Another bank SMS of this amount is free: a second payment, so
             # it is not held as a repeat; that SMS confirms it below. Unless
             # the two messages are a bank SMS and an InstaPay notification,
@@ -2394,7 +2468,7 @@ async def auto_confirm(
             # waits in Review beside the confirmed one (marked "not a copy",
             # the free message confirms it). Two references read and
             # different prove two transfers: no repeat is found then.
-            if repeat is not None and not await two_sources(same, free.event_id):
+            elif repeat is not None and not await two_sources(same, free.event_id):
                 repeat = None
         previous = resolution.get("possible_repeat")
         # The original goes on as usual (repeated() returns None for it); only
@@ -2405,7 +2479,10 @@ async def auto_confirm(
             tag = {"day": day, "kind": kind, "with": str(other_id)}
             if _without_at(previous) != tag:
                 await _tag(database, candidate_id, "possible_repeat", tag)
-            if kind in ("reference", "image") and confirmed:
+            if paid_on is not None:
+                if isinstance(noted_old, dict) and noted_old.get("no_sms"):
+                    await _tag(database, candidate_id, "old_receipt", old_tag)
+            elif kind in ("reference", "image") and confirmed:
                 # Same reference (or the same photo) and amount as a confirmed
                 # receipt: the same transfer sent again. Rejected as its copy,
                 # no Review.
@@ -2475,9 +2552,9 @@ async def auto_confirm(
                     candidate_id,
                     amount,
                     core["currency"],
-                    aware(folder_at),
+                    match_at,
                     frozenset(used),
-                    evening_before(candidate_id, folder_at, day, resolution, amount),
+                    evening_before(candidate_id, match_at, day, resolution, amount),
                     pending_span,
                 )
             if sms is not None:
@@ -2489,7 +2566,14 @@ async def auto_confirm(
                 continue
             if no_reference:
                 counts["no_reference"] += 1
-            if is_pending:
+            if paid_on is not None and not (
+                isinstance(noted_old, dict) and noted_old.get("no_sms")
+            ):
+                # No bank SMS on the day it was paid: said on the receipt.
+                await _tag(
+                    database, candidate_id, "old_receipt", old_tag | {"no_sms": True}
+                )
+            if is_pending and paid_on is None:
                 # Still settling: waits for its SMS; after two days a person
                 # is told it never came (the bank returns failed ones by then).
                 late = datetime.now(UTC) - aware(folder_at) >= PENDING_WAIT
@@ -2501,7 +2585,8 @@ async def auto_confirm(
                 )
                 continue
             if (
-                RETRY_READ not in resolution
+                paid_on is None
+                and RETRY_READ not in resolution
                 and model_values(resolution, ("amount",)) is not None
             ):
                 # The amount read has no bank SMS: read the photo again with
@@ -2556,6 +2641,9 @@ async def auto_confirm(
                 await build_sms_verification_service(
                     SqlUnitOfWork(session), settings
                 ).record_day_match(candidate_id, sms, reviewer)
+            if paid_on is not None:
+                # Counts once accepted, in the shift open when the SMS came.
+                await _count_on(database, candidate_id, sms.occurred_at)
             await _tag(
                 database,
                 candidate_id,
@@ -2639,6 +2727,19 @@ async def auto_confirm(
                 )
             counts["sms_day"] += 1
             status_of[candidate_id] = ReviewStatus.AUTO_ACCEPTED.value
+            if paid_on is not None:
+                # Said on the dashboard today.
+                await _tag(
+                    database,
+                    candidate_id,
+                    "old_receipt",
+                    old_tag | {"confirmed_at": datetime.now(UTC).isoformat()},
+                )
+                # For the receipts still to check, it is a receipt of that day.
+                known[:] = [
+                    (other, paid_on if other == candidate_id else when, what)
+                    for other, when, what in known
+                ]
             if resolution.get("waiting_for") is not None:
                 await _untag(database, candidate_id, "waiting_for")
         except Conflict as error:

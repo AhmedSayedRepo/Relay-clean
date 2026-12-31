@@ -26,7 +26,8 @@ from relay.infrastructure.repositories import SqlUnitOfWork
 from relay.infrastructure.tenancy import bind_branch, unbind
 
 # Shifts closed longer ago than this are not watched any more.
-WATCH = timedelta(days=14)
+# Bank SMS are kept 30 days: one day inside that.
+WATCH = timedelta(days=29)
 
 
 def _aware(moment: datetime) -> datetime:

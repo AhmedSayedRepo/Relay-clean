@@ -96,6 +96,14 @@ def _similar_to(value: ReceiptCandidateRow) -> str | None:
     return None
 
 
+def _paid_on(value: ReceiptCandidateRow) -> str | None:
+    """The printed payment date of a receipt held or confirmed as old."""
+    resolution = value.resolution_result
+    old = resolution.get("old_receipt") if isinstance(resolution, dict) else None
+    paid = old.get("paid_on") if isinstance(old, dict) else None
+    return str(paid) if paid else None
+
+
 def _with_unchecked(counts: dict[str, int], unchecked: int) -> dict[str, int]:
     if unchecked:
         counts["WAITING"] = counts.get("WAITING", 0) + unchecked
@@ -129,8 +137,9 @@ def _status_reason(value: ReceiptCandidateRow, sms: Any) -> str | None:
         return "not_recognized"
     if value.review_status != "NEEDS_REVIEW":
         return None
-    if isinstance(resolution.get("old_receipt"), dict):
-        return "old_receipt"
+    old = resolution.get("old_receipt")
+    if isinstance(old, dict):
+        return "old_no_sms" if old.get("no_sms") else "old_receipt"
     # What auto-confirm last noted while leaving it in Review.
     noted = resolution.get("waiting_for")
     noted_reason = noted.get("reason") if isinstance(noted, dict) else None
@@ -303,7 +312,23 @@ class SqlOperationsRepository:
                 RawEventRow.occurred_at >= window.start,
                 RawEventRow.occurred_at < window.end_exclusive,
             )
-            return (visible, ReceiptCandidateRow.raw_event_id.in_(folder))
+            # An old receipt confirmed by its own day's bank SMS counts
+            # from that SMS, not from when its photo arrived.
+            moved = and_(
+                ReceiptCandidateRow.counted_at.is_not(None),
+                ReceiptCandidateRow.review_status == "AUTO_ACCEPTED",
+            )
+            return (
+                visible,
+                or_(
+                    and_(~moved, ReceiptCandidateRow.raw_event_id.in_(folder)),
+                    and_(
+                        moved,
+                        ReceiptCandidateRow.counted_at >= window.start,
+                        ReceiptCandidateRow.counted_at < window.end_exclusive,
+                    ),
+                ),
+            )
         return (
             visible,
             ReceiptCandidateRow.created_at >= window.start,
@@ -528,6 +553,7 @@ class SqlOperationsRepository:
             "source_id": row.source_id,
             "received_at": _iso(row.received_at),
             "folder_at": _iso(row.folder_at),
+            "paid_on": _paid_on(value),
             "created_at": _iso(value.created_at),
             "updated_at": _iso(value.updated_at),
             "ocr_provider": row.provider,

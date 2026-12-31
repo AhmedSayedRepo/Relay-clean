@@ -324,6 +324,7 @@ async def reopen(session: AsyncSession, candidate_id: UUID, actor_id: UUID) -> N
         "resolution_result": copy.deepcopy(row.resolution_result),
     }
     row.hidden_reason = None
+    row.counted_at = None
     if accepted:
         from relay.infrastructure.sms_verification_models import SmsVerificationRow
 

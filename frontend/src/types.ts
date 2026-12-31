@@ -28,6 +28,7 @@ export type Transaction = {
   status_reason: string | null;
   suggested_amount: string | null;
   similar_to: string | null;
+  paid_on?: string | null;
   duplicate_group_id: string | null;
   duplicate_of_candidate_id: string | null;
   duplicate_reason: string | null;

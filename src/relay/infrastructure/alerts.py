@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from relay.domain.delivery import explain
@@ -292,23 +292,44 @@ async def current_alerts(
     old = await session.execute(
         select(
             ReceiptCandidateRow.id,
+            ReceiptCandidateRow.review_status,
             ReceiptCandidateRow.created_at,
             ReceiptCandidateRow.resolution_result,
             DeviceRow.name,
         )
         .join(DeviceRow, DeviceRow.id == ReceiptCandidateRow.device_id)
         .where(
-            ReceiptCandidateRow.review_status == "NEEDS_REVIEW",
             ReceiptCandidateRow.hidden_reason.is_(None),
-            ReceiptCandidateRow.created_at >= midnight.astimezone(UTC),
+            or_(
+                and_(
+                    ReceiptCandidateRow.review_status == "NEEDS_REVIEW",
+                    ReceiptCandidateRow.created_at >= midnight.astimezone(UTC),
+                ),
+                and_(
+                    ReceiptCandidateRow.review_status == "AUTO_ACCEPTED",
+                    ReceiptCandidateRow.updated_at >= midnight.astimezone(UTC),
+                ),
+            ),
             ReceiptCandidateRow.resolution_result["old_receipt"]
             .as_string()
             .is_not(None),
         )
         .order_by(ReceiptCandidateRow.created_at)
     )
-    for candidate_id, created, resolution, device in old.all():
-        alerts.append(_old_receipt(candidate_id, created, resolution, device))
+    for candidate_id, status, created, resolution, device in old.all():
+        tag = dict((resolution or {}).get("old_receipt") or {})
+        confirmed = tag.pop("confirmed_at", None)
+        if status == "AUTO_ACCEPTED":
+            # Only today's confirmation by its day's SMS; one a person
+            # confirmed is no longer a warning.
+            if not confirmed or datetime.fromisoformat(confirmed) < midnight:
+                continue
+            tag["confirmed_at"] = confirmed
+        alerts.append(
+            _old_receipt(
+                candidate_id, created, {**resolution, "old_receipt": tag}, device
+            )
+        )
 
     for item in await _receipts_without_sms(session, midnight, moment):
         alerts.append(item)
@@ -594,8 +615,19 @@ def _old_receipt(
     fields = fields if isinstance(fields, dict) else {}
     tag = resolution.get("old_receipt")
     tag = tag if isinstance(tag, dict) else {}
+    state = (
+        "confirmed"
+        if tag.get("confirmed_at")
+        else "no_sms"
+        if tag.get("no_sms")
+        else None
+    )
     return {
-        "key": f"old:{candidate_id}",
+        # Confirmed later is new news, so a new key.
+        "key": f"old_{state}:{candidate_id}"
+        if state == "confirmed"
+        else f"old:{candidate_id}",
+        "state": state,
         "kind": "old_receipt",
         "id": str(candidate_id),
         "device": str(device),
@@ -625,7 +657,12 @@ def _old_why(alert: dict[str, Any], zone: ZoneInfo) -> str:
             else "an earlier day"
         )
         return f"same reference as a receipt from {day}"
-    return f"paid on {alert.get('paid_on')}"
+    paid = f"paid on {alert.get('paid_on')}"
+    if alert.get("state") == "confirmed":
+        return f"{paid}, confirmed by that day's bank SMS"
+    if alert.get("state") == "no_sms":
+        return f"{paid}, no bank SMS that day"
+    return paid
 
 
 def _version(value: str | None) -> tuple[int, ...]:
@@ -761,6 +798,11 @@ def describe(alert: dict[str, Any], zone: ZoneInfo) -> str:
         return (
             f"The bank SMS phone sent {alert['count']} bank SMS today but no "
             f"InstaPay notification. {_why_text(alert)}"
+        )
+    if alert["kind"] == "old_receipt" and alert.get("state") == "confirmed":
+        return (
+            f"Old receipt on {alert['device']} at {at}: {_money(alert)}, "
+            f"{_old_why(alert, zone)}. It counts in that day's shift."
         )
     if alert["kind"] == "old_receipt":
         return (

@@ -326,6 +326,20 @@ describe("Sprint 7 operator experience", () => {
     expect(screen.getByText("Skip to main content")).toHaveAttribute("href", "#main-content");
   });
 
+  it("folds the side menu to its icons and remembers it", () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => json(dashboard));
+    const open = () => atRoute("/", "*", <Routes><Route element={<Layout token="test-token" signOut={() => undefined} />}><Route index element={<Dashboard token="token" />} /></Route></Routes>);
+    const first = open();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse menu" }));
+    expect(first.container.querySelector(".app-shell")).toHaveClass("rail-folded");
+    expect(screen.getByRole("link", { name: "Transactions" })).toHaveAttribute("title", "Transactions");
+    cleanup();
+    const second = open();
+    expect(second.container.querySelector(".app-shell")).toHaveClass("rail-folded");
+    fireEvent.click(screen.getByRole("button", { name: "Expand menu" }));
+    expect(second.container.querySelector(".app-shell")).not.toHaveClass("rail-folded");
+  });
+
   it("keeps the bearer token in memory through sign-in", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((request) => String(request).includes("/auth/login") ? json({ access_token: "memory-token" }) : json(dashboard));
     renderRelay(<App />);

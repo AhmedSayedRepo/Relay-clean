@@ -1741,6 +1741,73 @@ async def test_a_receipt_paid_days_before_it_arrived_waits(client, auth_headers,
     async with app.state.database.session() as session:
         row = await session.get(ReceiptCandidateRow, UUID(candidate["id"]))
         assert row.resolution_result["old_receipt"]["paid_on"] == paid
+        # No bank SMS on the day it was paid: it stays in Review and says so.
+        assert row.resolution_result["old_receipt"]["no_sms"] is True
+        assert row.review_status == "NEEDS_REVIEW" and row.counted_at is None
+    listed = await client.get("/api/v1/transactions", headers=auth_headers)
+    item = next(i for i in listed.json()["items"] if i["id"] == candidate["id"])
+    assert item["status_reason"] == "old_no_sms" and item["paid_on"] == paid
+
+
+async def test_an_old_receipt_counts_on_the_day_its_bank_sms_came(
+    client, auth_headers, app
+):
+    from relay.infrastructure.alerts import current_alerts
+
+    candidate, _ = await run_receipt(client, auth_headers, app, "old-paid")
+    bundle = await _link_sms(client, auth_headers, [candidate], "old-paid-phone")
+    paid_at = _now() - timedelta(days=4)
+    await _send_sms(
+        client, bundle, "notice: You have received EGP 830.00 via InstaPay", paid_at
+    )
+    await model_suggest(
+        app.state.database,
+        app.state.object_storage,
+        FakeReader({"amount": "830.00", "currency": "EGP"}),
+        10,
+    )
+    await _text(app)
+    paid = paid_at.date().isoformat()
+    async with app.state.database.session() as session:
+        row = await session.get(ReceiptCandidateRow, UUID(candidate["id"]))
+        resolution = dict(row.resolution_result)
+        fields = dict(resolution["fields"])
+        fields["date"] = {
+            **fields["date"],
+            "value": paid,
+            "trust": "MACHINE_ONLY",
+            "candidates": [
+                {
+                    "field": "date",
+                    "value": paid,
+                    "normalized_value": paid,
+                    "source": "text",
+                }
+            ],
+        }
+        row.resolution_result = resolution | {"fields": fields}
+        await session.commit()
+    counts = await auto_confirm(
+        app.state.database, app.state.object_storage, app.state.settings
+    )
+    assert counts["old"] == 1 and counts["sms_day"] == 1
+    async with app.state.database.session() as session:
+        row = await session.get(ReceiptCandidateRow, UUID(candidate["id"]))
+        assert row.review_status == "AUTO_ACCEPTED" and row.counted_at is not None
+        alerts = await current_alerts(session, app.state.settings)
+    old = [a for a in alerts if a["kind"] == "old_receipt"]
+    assert len(old) == 1 and old[0]["state"] == "confirmed"
+
+    async def listed(day: str) -> set[str]:
+        response = await client.get(
+            f"/api/v1/transactions?date_from={day}&date_to={day}",
+            headers=auth_headers,
+        )
+        return {item["id"] for item in response.json()["items"]}
+
+    # Counted on the day it was paid, not the day the photo arrived.
+    assert candidate["id"] in await listed(paid)
+    assert candidate["id"] not in await listed(_now().date().isoformat())
 
 
 def test_paddleocr_amount_read_without_its_currency() -> None:
